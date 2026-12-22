@@ -1,0 +1,28 @@
+{
+  "id": "weread",
+  "name": "微信读书",
+  "nameEn": "WeRead",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "minAppVersion": "2.14.3",
+  "isDesktopOnly": true,
+  "main": "main.js",
+  "network": ["i.weread.qq.com"],
+  "description": "把微信读书里有划线或想法的书同步成一份书架:画廊里看封面和进度,点开一本就是按章节排好的划线和想法。你在书页里写的字不会被改动,再次同步只追加新的。",
+  "descriptionEn": "Syncs the WeRead books you highlighted or commented on into a bookshelf: covers and progress in a gallery, and each book opens to its highlights and thoughts by chapter. What you write in a book page is never changed. Later syncs only add new highlights.",
+  "onboarding": {
+    "intro": "填一次微信读书的 API Key,有划线或想法的书就会变成一份书架。打开 Forsion 时同步一次,之后每 6 小时一次。",
+    "steps": [
+      { "title": "填 API Key", "description": "在微信读书里申请 API Key,粘贴到本插件设置页的「连接」。Key 只存在这台电脑的系统加密存储里。" },
+      { "title": "打开书架", "description": "第一次同步完,在设置页点「打开」,或在命令面板选「微信读书:打开书架」。点开一本书,上面的「我的笔记」留给你写。" }
+    ],
+    "settings": true,
+    "en": {
+      "intro": "Add your WeRead API key once, and the books you highlighted or commented on become a bookshelf. It syncs when Forsion opens, then every 6 hours.",
+      "steps": [
+        { "title": "Add your API key", "description": "Get an API key in WeRead and paste it under Connection on this plugin's settings page. It is kept only in this computer's encrypted storage." },
+        { "title": "Open the bookshelf", "description": "After the first sync, press Open on the settings page, or run \"WeRead: Open bookshelf\" from the command palette. \"My notes\" at the top of each book page is yours to write in." }
+      ]
+    }
+  }
+}
