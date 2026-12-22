@@ -44,11 +44,11 @@ const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) {
   const st = () => s.ev(() => JSON.parse(localStorage.getItem('plugin.weread.status') || '{}'))
   const add = (book, ch, text) => s.ev((m) => { const l = JSON.parse(localStorage.getItem('fake.extra') || '[]'); l.push({ pos: 900 + l.length, ...m }); localStorage.setItem('fake.extra', JSON.stringify(l)) }, { book, ch, text })
   const settings = async () => {
-    const opened = app.waitForEvent('window', { timeout: 15000 })
-    await win.keyboard.press('Meta+Comma'); const sp = await opened
-    await sp.waitForSelector('.settings-main', { timeout: 15000 }); sp.setDefaultTimeout(8000)
-    await sp.locator('.settings-nav').getByRole('button', { name: '插件设置' }).first().click(); await sp.waitForTimeout(500)
-    const own = sp.getByText('微信读书', { exact: true }).first(); if (await own.count()) await own.click()
+    await win.locator('body').press('Meta+Comma')
+    const sp = await until(async () => { for (const p of app.windows()) if (p !== win && await p.locator('.settings-main').count().catch(() => 0)) return p }, 15000)
+    if (!sp) throw new Error('设置窗口没开出来')
+    sp.setDefaultTimeout(8000)
+    await sp.locator('.settings-nav').getByText('微信读书', { exact: true }).first().click()
     await sp.waitForSelector('input[type="password"]'); return sp
   }
   const openBook = async (name) => { await win.locator('.amx-db-card', { hasText: name }).first().click(); await win.waitForSelector('.amx-db-peek-body [contenteditable="true"]'); await s.sleep(900) }
