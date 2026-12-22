@@ -45,6 +45,7 @@ export function makeHost(w, o = {}) {
   }
   const layer = (m) => ({
     readText: async (p) => { if (h.readFails?.(p)) throw new Error('EIO'); return m.has(p) ? m.get(p) : null },
+    remove: async (p) => void m.delete(p),
     write: async (p, d) => { if (h.crashAt?.(`data:${p}`)) throw new Error('CRASH'); m.set(p, d) },
   })
   h.boot = () => {
@@ -61,6 +62,7 @@ export function makeHost(w, o = {}) {
       app: {
         vaultRoot: () => h.root, vaultKind: 'local', workFolder: () => 'Plugins/weread', openFile: (p) => h.opened.push(p), openSettings() {},
         listFiles: async () => [...h.vault.keys()], readFile: async (p) => (h.vault.has(p) ? h.vault.get(p) : null),
+        readBytes: async (p) => h.vault.get(p) ?? null,
         writeBytes: async (p, b) => { live(); h.vault.set(p, b) },
         writeFileScoped: async (p, text, root, { create } = {}) => { live(); if (root !== h.root) throw new Error('stale'); if (h.crashAt?.('create')) throw new Error('CRASH'); if (create && h.vault.has(p)) return false; h.vault.set(p, text); h.writes++; return true },
         mutateDb: async (p, fn) => {

@@ -116,6 +116,44 @@ T('R3 进度接口没给内容:原来的值留着', async () => {
   w.request = async (u, i) => (i?.body?.includes('getprogress') ? { status: 200, json: () => ({}) } : orig(u, i))
   await h.session('weread.sync'); A.equal(h.row(ID).cells.progress, 42); A.equal(h.row(ID).cells.time, '4时29分')
 })
+T('R3 接口没给某个字段:原来的值留着;明确说没有才清空', async () => {
+  const w = makeWeread(1); w.books[0].finish = 1726531200; const h = makeHost(w); await h.session(); const orig = w.request
+  w.books[0].rating = undefined; w.books[0].author = undefined; w.books[0].finish = 0; w.books[0].time = undefined
+  await h.session('weread.sync'); const c = h.row(ID).cells; A.equal(c.rating, 9.3); A.equal(c.author, '测试作者'); A.equal(c.time, '4时29分'); A.equal(c.finished, undefined); A.ok(orig)
+})
+T('R3 接上已有书架时本来就空着的格子不填;用户清空的格子,值来回变也不填', async () => {
+  const { w, h } = await synced(1); h.cell(ID, 'author', undefined); h.cell(ID, 'finished', undefined); h.data.clear()
+  await h.session(); const p = h.boot(); await h.idle(); clickAsk(h, 0); await sleep(20); await h.idle(); p.stop(); w.books[0].author = '别人'; w.books[0].progress = 88
+  await h.session('weread.sync'); A.equal(h.row(ID).cells.author, undefined); A.equal(h.row(ID).cells.progress, 88)
+  h.cell(ID, 'time', undefined); w.books[0].time = 0; await h.session('weread.sync'); w.books[0].time = 9000; await h.session('weread.sync'); A.equal(h.row(ID).cells.time, undefined)
+})
+T('R2 新书刚写进去就被用户删掉:不再加回来;R3 刚写进去就被清空的格子不填', async () => {
+  const { w, h } = await synced(1); for (const id of ['777', '888']) w.mark(w.addBook(id, '新书' + id), 1, 1, '一句')
+  let k = 0; h.afterWrite = () => { if (k++) return; const d = h.db(); d.rows = d.rows.filter((r) => r.id !== 'wr-777'); delete d.rows.find((r) => r.id === 'wr-888').cells.author; h.vault.set(h.shelf, JSON.stringify(d)) }
+  A.equal((await h.session()).phase, 'ok'); await h.session('weread.sync'); A.deepEqual(h.db().rows.map((r) => r.id), ['wr-888', ID]); A.equal(h.row('wr-888').cells.author, undefined)
+})
+T('列改过类型:旧行新行都不往里写', async () => {
+  const { w, h } = await synced(1); const d = h.db(); d.columns.find((c) => c.id === 'time').type = 'number'; h.vault.set(h.shelf, JSON.stringify(d)); w.mark(w.addBook('777', '新书'), 1, 1, '一句'); await h.session()
+  A.equal(h.row('wr-777').cells.time, undefined); A.equal(h.row('wr-777').cells.title, '新书')
+})
+T('R5 同一个位置换成了用户别的表:不往里加,先问', async () => {
+  const { w, h } = await synced(1); const own = '{"version":2,"name":"x","columns":[{"id":"title","name":"t","type":"text"}],"rows":[{"id":"a","cells":{}}]}'; h.vault.set(h.shelf, own); w.mark(w.addBook('777', '新书'), 1, 1, '一句')
+  A.equal((await h.session()).ask.kind, 'missing'); A.equal(h.vault.get(h.shelf), own)
+})
+T('R5 建书架那一刻冒出同名文件:不覆盖,清单退回,下次也不当成自己的', async () => {
+  const w = makeWeread(1), h = makeHost(w); const other = JSON.stringify(core.newShelf([], 'zh')).replace('"rows":[]', '"rows":[{"id":"wr-1","cells":{}}]')
+  h.crashAt = (x) => { if (x === 'create') h.vault.set(h.shelf, other); return false }
+  A.equal((await h.session()).code, 'exists'); A.equal(h.data.size, 0); h.crashAt = null; A.equal((await h.session()).ask.kind, 'adopt'); A.equal(h.vault.get(h.shelf), other)
+})
+T('封面文件夹里已有同名文件:用它,不覆盖;用户清掉的封面不再下', async () => {
+  const w = makeWeread(1), h = makeHost(w); h.vault.set('Plugins/weread/封面/10001.png', 'mine'); await h.session(); A.equal(h.vault.get('Plugins/weread/封面/10001.png'), 'mine'); A.equal(h.row(ID).cells.cover, '封面/10001.png')
+  h.cell(ID, 'cover', undefined); await h.session('weread.sync'); A.equal(h.row(ID).cells.cover, undefined)
+})
+T('别的智库的窗口发来的请求不接', async () => {
+  const { w, h } = await synced(1); const p = h.boot(); await h.idle(); w.calls.length = 0
+  const send = async (vault) => { h.ls.set('plugin.weread.ask', JSON.stringify({ id: vault, kind: 'manual', vault })); p.win.dispatchEvent(Object.assign(new Event('storage'), { key: 'plugin.weread.ask', newValue: 'x' })); await sleep(10); await h.idle() }
+  await send('ffffffff'); A.equal(w.calls.length, 0); await send(core.md5('/vault').slice(0, 8)); A.ok(w.calls.length > 0); p.stop()
+})
 T('R4 写到一半撞上别人的改动:重放,两边都在', async () => {
   const { w, h } = await synced(); w.mark(w.books[0], 1, 99, '新划线')
   h.midWrite = (i) => { if (i < 2) h.edit(ID, (b) => b.replace('## 我的笔记\n', `## 我的笔记\n\n别处写的${i}\n`)) }

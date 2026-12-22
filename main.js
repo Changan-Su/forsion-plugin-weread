@@ -218,24 +218,38 @@ const core = (() => {
     if (!n || n <= 0) return undefined
     return Math.round((n > 100 ? n / 100 : n > 10 ? n / 10 : n) * 10) / 10
   }
-  /** 各列该填什么。undefined = 微信读书没给,不填。封面另算。 */
+  /** 各列该填什么。undefined = 微信读书没给,原来的值留着;null = 明确没有,清空。封面另算。 */
   function cellsOf(book, progress, info, lang) {
     const w = WORDS[lang]
     const out = { title: linesOf(book.title).join(' ') || String(book.bookId), author: linesOf(book.author ?? '').join(' ') || undefined, url: readerUrl(book.bookId) }
-    if (isObj(progress)) { // 没给进度就不碰这几列,不当成 0
+    if (isObj(progress) && Object.keys(progress).length) { // 没给进度就不碰这几列,不当成 0
       const pct = num(progress.progress), finished = day(progress.finishTime)
       Object.assign(out, {
         status: finished || (pct ?? 0) >= 100 ? w.done : w.reading,
-        time: readingTime(progress.recordReadingTime, lang), progress: pct === undefined ? undefined : Math.round(Math.min(100, Math.max(0, pct))), finished,
+        time: num(progress.recordReadingTime) === undefined ? undefined : readingTime(progress.recordReadingTime, lang) ?? null,
+        progress: pct === undefined ? undefined : Math.round(Math.min(100, Math.max(0, pct))),
+        finished: num(progress.finishTime) === undefined ? undefined : finished ?? null,
       })
     }
-    if (info) out.rating = rating(info.newRating)
+    if (info && num(info.newRating) !== undefined) out.rating = rating(info.newRating) ?? null
     return out
   }
 
   // ── 表 ──────────────────────────────────────────────────────────────────
-  const rowId = (bookId) => `wr-${String(bookId).replace(/[^\w-]/g, '_')}`
+  const rowId = (bookId) => `wr-${String(bookId).replace(/[^\w-]/g, (c) => `~${c.codePointAt(0).toString(16)}`)}`
   const same = (a, b) => JSON.stringify(a === undefined || a === '' ? null : a) === JSON.stringify(b === undefined || b === '' ? null : b)
+  /** 这一格还是插件上次写的吗。没记过的格子算用户的。 */
+  const owns = (book, id, cur) => !!book && ((Object.hasOwn(book.cells, id) && same(cur, book.cells[id])) || (!!book.next && Object.hasOwn(book.next, id) && same(cur, book.next[id])))
+  /** 写之前先记下打算写什么:写完没来得及确认就退出时,下次认得出是自己写的。用户改过的格子不进来。 */
+  function intend(book, plan, row) {
+    const next = {}
+    for (const id of Object.keys(COL_TYPES)) {
+      const v = plan.cells[id]
+      if (!row || book.fresh) next[id] = v ?? null
+      else if (v !== undefined && owns(book, id, row.cells[id])) next[id] = v
+    }
+    return next
+  }
   const emptyBody = (lang) => `## ${WORDS[lang].notes}\n\n\n\n## ${WORDS[lang].marks}\n`
 
   /** 每本书的章节名一旦用过就固定下来(记在清单里),微信读书改了章节名也不会另起一节。 */
@@ -268,7 +282,7 @@ const core = (() => {
   }
 
   function newRow(plan, lang) {
-    return { id: rowId(plan.bookId), cells: Object.fromEntries(Object.entries(plan.cells).filter(([, v]) => v !== undefined)), body: applyItems(emptyBody(lang), plan, lang) }
+    return { id: rowId(plan.bookId), cells: Object.fromEntries(Object.entries(plan.cells).filter(([, v]) => v !== undefined && v !== null)), body: applyItems(emptyBody(lang), plan, lang) }
   }
   function newShelf(plans, lang) {
     const w = WORDS[lang]
@@ -290,17 +304,15 @@ const core = (() => {
       const i = rows.findIndex((r) => r.id === rowId(plan.bookId))
       const book = ledger.books[plan.bookId]
       if (i < 0) {
-        if (!book || book.fresh) { const r = newRow(plan, lang); r.cells = Object.fromEntries(Object.entries(r.cells).filter(([id]) => cols.has(id))); added.push(r); changed = true }
+        if (!book || book.fresh) { const r = newRow(plan, lang); r.cells = Object.fromEntries(Object.entries(r.cells).filter(([id]) => cols.get(id) === COL_TYPES[id])); added.push(r); changed = true }
         continue // 用户删掉的书不再加回来
       }
       const row = rows[i], cells = { ...row.cells }
       let touched = false
       for (const [id, value] of Object.entries(plan.cells)) {
         if (cols.get(id) !== COL_TYPES[id]) continue // 列被删了或改了类型
-        const last = book ? book.cells[id] : undefined
-        const ours = same(cells[id], last) || (book && book.next && id in book.next && same(cells[id], book.next[id]))
-        if (!ours || same(cells[id], value)) continue
-        if (value === undefined || value === null) delete cells[id]; else cells[id] = value
+        if (value === undefined || !owns(book, id, cells[id]) || same(cells[id], value)) continue
+        if (value === null) delete cells[id]; else cells[id] = value
         touched = true
       }
       const body = applyItems(row.body ?? '', plan, lang)
@@ -311,12 +323,17 @@ const core = (() => {
   }
 
   /** 写完从磁盘读回来对账:确实在书页里的才记进清单。返回新清单和还没落地的书。 */
-  function confirm(db, plans, ledger, lang) {
+  function confirm(db, plans, ledger, lang, wrote = false) {
     const next = structuredClone(ledger), missing = []
     for (const plan of plans) {
       const row = db.rows.find((r) => r.id === rowId(plan.bookId))
       const book = next.books[plan.bookId]
-      if (!row) { if (book.fresh) missing.push(plan.bookId); continue }
+      if (!row) {
+        // 表刚写成功却没有这一行 = 用户当场删了,不再加回来;没确认写过的留着 fresh,下次再建
+        if (book.fresh && !wrote) missing.push(plan.bookId)
+        if (wrote) { delete book.fresh; delete book.next }
+        continue
+      }
       const have = presentKeys(row.body ?? '')
       let all = true
       for (const it of plan.items) {
@@ -334,7 +351,7 @@ const core = (() => {
   const freshBook = () => ({ cells: {}, chapters: {}, done: {} })
   /** null = 从没存过。存过但读不懂一律抛错,不当成空。 */
   function parseLedger(text) {
-    if (text === null || text === undefined) return null
+    if (text === null) return null
     let l
     try { l = JSON.parse(text) } catch { throw fail('ledger') }
     const ok = isObj(l) && l.v === 1 && typeof l.dbPath === 'string' && l.dbPath && Object.hasOwn(WORDS, l.lang) && isObj(l.books)
@@ -426,26 +443,27 @@ const core = (() => {
 
   async function fetchReviews(call, bookId) {
     const out = [], seen = new Set()
-    let synckey = 0
+    let synckey = 0, whole = true
     for (let page = 0; page < 200; page++) {
       const data = await call('/review/list/mine', { bookid: bookId, synckey, count: 100 })
       const list = Array.isArray(data.reviews) ? data.reviews : []
+      if (!Array.isArray(data.reviews)) whole = false
       out.push(...list)
       if ((!num(data.hasMore) && data.hasMore !== true) || !list.length || data.synckey === undefined || seen.has(data.synckey)) break
       seen.add(data.synckey); synckey = data.synckey
     }
-    return out
+    return { list: out, whole }
   }
 
-  /** 一本书的划线、想法、章节。whole = 返回里确实有划线那一栏;没有的话这本下次还要再看。 */
+  /** 一本书的划线、想法、章节。whole = 返回里该有的栏都在;不全的话这本下次还要再看。 */
   async function fetchNotes(call, bookId) {
     const [marks, reviews, chapters] = await Promise.all([call('/book/bookmarklist', { bookId }), fetchReviews(call, bookId), call('/book/chapterinfo', { bookId })])
     // 有的返回把章节包在 data[0].updated 里
     const ch = Array.isArray(chapters.chapters) ? chapters.chapters : Array.isArray(chapters.data) && isObj(chapters.data[0]) ? chapters.data[0].updated : []
-    return { items: toItems(Array.isArray(marks.updated) ? marks.updated : [], reviews), chapters: chapterMap(ch), whole: Array.isArray(marks.updated) }
+    return { items: toItems(Array.isArray(marks.updated) ? marks.updated : [], reviews.list), chapters: chapterMap(ch), whole: Array.isArray(marks.updated) && reviews.whole }
   }
 
-  return { WORDS, COL_TYPES, REVIEW, NONE, md5, readerUrl, norm, escapeLine, callout, scan, presentKeys, itemKey, insertItems, chapterMap, toItems, cellsOf, rating, readingTime, day, rowId, same, emptyBody, applyItems, placeChapters, newRow, newShelf, applyPlans, confirm, emptyLedger, freshBook, parseLedger, parseShelf, isShelf, shelfLang, shapeOf, gateway, fetchNotebooks, fetchNotes, fail, num, isObj }
+  return { WORDS, COL_TYPES, REVIEW, NONE, md5, readerUrl, norm, escapeLine, callout, scan, presentKeys, itemKey, insertItems, chapterMap, toItems, cellsOf, rating, readingTime, day, rowId, same, owns, intend, emptyBody, applyItems, placeChapters, newRow, newShelf, applyPlans, confirm, emptyLedger, freshBook, parseLedger, parseShelf, isShelf, shelfLang, shapeOf, gateway, fetchNotebooks, fetchNotes, fail, num, isObj }
 })()
 /* @@HOST */
 
@@ -502,6 +520,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const readLs = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null') } catch { return null } }
 const writeLs = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)) } catch { /* 只影响提示 */ } }
 const root = () => ctx.app.vaultRoot?.() || null
+const vaultTag = () => (root() ? core.md5(root()).slice(0, 8) : '')
 const supported = () => !!(ctx.net && ctx.secrets && ctx.storage && ctx.app.mutateDb && ctx.app.writeFileScoped && ctx.app.listFiles && ctx.app.workFolder && navigator.locks && (ctx.app.vaultKind ?? 'local') === 'local')
 
 // ── 状态 ──────────────────────────────────────────────────────────────────
@@ -585,7 +604,8 @@ async function sync(mode, arg) {
     const text = await ctx.app.readFile(ledger.dbPath)
     alive()
     if (text !== null) shelf = core.parseShelf(text)
-    else if (!ledger.creating) throw Object.assign(core.fail('missing'), { ask: { kind: 'missing', was: ledger.dbPath, now: (await findShelves())[0] || '' } })
+    if (shelf && !ledger.creating && !core.isShelf(shelf) && Object.keys(ledger.books).length) shelf = null // 同一个位置换成了别的表
+    if (!shelf && !ledger.creating) throw Object.assign(core.fail('missing'), { ask: { kind: 'missing', was: ledger.dbPath, now: (await findShelves())[0] || '' } })
     if (ledger.creating && shelf && !core.isShelf(shelf)) throw core.fail('exists', ledger.dbPath)
     if (ledger.creating && !shelf) ledger = null // 上次停在建书架之前:什么都没留下,重新来
   }
@@ -651,15 +671,19 @@ async function sync(mode, arg) {
     const next = ledger || { ...core.emptyLedger(dbPath, lang), creating: true }
     for (const p of plans) {
       const book = (next.books[p.bookId] ??= { ...core.freshBook(), fresh: true })
-      book.next = Object.fromEntries(Object.entries(p.cells).map(([k, v]) => [k, v ?? null]))
+      book.next = core.intend(book, p, shelf ? shelf.rows.find((x) => x.id === core.rowId(p.bookId)) : null)
     }
     const total = plans.reduce((n, p) => n + p.items.length, 0)
 
     if (!ledger) {
       await save(next)
       alive()
-      if (!(await ctx.app.writeFileScoped(dbPath, JSON.stringify(core.newShelf(plans, lang), null, 2), home, { create: true }))) throw core.fail('exists', dbPath)
-      const back = core.confirm(core.parseShelf(await ctx.app.readFile(dbPath)), plans, next, lang)
+      if (!(await ctx.app.writeFileScoped(dbPath, JSON.stringify(core.newShelf(plans, lang), null, 2), home, { create: true }))) {
+        // 刚好有人在这里放了同名文件:把清单退回原样,免得下次把它当成自己建的
+        if (ledgerText === null) await store.remove(LEDGER); else await store.write(LEDGER, ledgerText)
+        throw core.fail('exists', dbPath)
+      }
+      const back = core.confirm(core.parseShelf(await ctx.app.readFile(dbPath)), plans, next, lang, true)
       delete back.ledger.creating
       await save(back.ledger)
       if (back.missing.length) throw core.fail('partial', String(back.missing.length))
@@ -671,6 +695,7 @@ async function sync(mode, arg) {
       await save(now)
       // 写完可能立刻被界面里还没落盘的旧正文盖掉,所以读回来对账,没进去的再来
       for (let tryNo = 0; todo.length && tryNo < 3; tryNo++) {
+        // 回调里再看一眼智库是为了刹车:换了库就一个字不写,后面的 alive() 会停住整次同步
         const r = await whenPagesIdle(() => ctx.app.mutateDb(now.dbPath, (db) => (root() === home ? core.applyPlans(db, todo, now, lang) : null)), alive)
         if (!r.ok) throw core.fail(r.corrupt ? 'corrupt' : r.conflict ? 'conflict' : 'write', r.error && !r.corrupt && !r.conflict ? String(r.error).slice(0, 80) : '')
         await wait(SETTLE)
@@ -678,7 +703,7 @@ async function sync(mode, arg) {
         const text = await ctx.app.readFile(now.dbPath)
         if (text === null) throw core.fail('write', 'missing')
         const before = now
-        const back = core.confirm(core.parseShelf(text), todo, now, lang)
+        const back = core.confirm(core.parseShelf(text), todo, now, lang, true)
         now = back.ledger
         todo = todo.filter((p) => back.missing.includes(p.bookId))
         for (const p of todo) now.books[p.bookId].next = before.books[p.bookId].next
@@ -723,6 +748,7 @@ async function fetchCovers(plans, ledger, shelf, dir, lang, hosts, alive) {
     const known = ledger ? ledger.books[p.bookId] : null
     const row = shelf ? shelf.rows.find((r) => r.id === core.rowId(p.bookId)) : null
     if ((row && row.cells.cover) || (known && known.cells.cover) || !/^https:\/\//.test(p.cover || '')) continue
+    if (row && known && !known.fresh && !core.owns(known, 'cover', row.cells.cover)) continue // 用户清掉的封面
     let host = ''
     try {
       const url = p.cover.replace('/s_', '/t7_')
@@ -734,8 +760,9 @@ async function fetchCovers(plans, ledger, shelf, dir, lang, hosts, alive) {
       hosts[host] = { ...(hosts[host] || {}), [ext ? 'ok' : `HTTP ${res.status}`]: ((hosts[host] || {})[ext ? 'ok' : `HTTP ${res.status}`] || 0) + 1 }
       if (res.status !== 200 || !ext) continue
       const rel = `${core.WORDS[lang].covers}/${core.rowId(p.bookId).slice(3)}.${ext}`
+      const had = await ctx.app.readBytes(join(dir, rel)) // 已经有同名文件就用它,不覆盖
       alive()
-      await ctx.app.writeBytes(join(dir, rel), b)
+      if (!had) await ctx.app.writeBytes(join(dir, rel), b)
       p.cells.cover = rel
     } catch (e) {
       alive()
@@ -750,7 +777,7 @@ async function run(mode, arg) {
   if (!supported()) { if (mode !== 'auto') setStatus({ phase: 'error', code: 'unsupported', detail: '' }); return }
   await navigator.locks.request(RUN_LOCK, { ifAvailable: true }, async (lock) => {
     if (!lock || off.signal.aborted) return
-    writeLs(LS.tried, { at: Date.now(), vault: core.md5(root() || '').slice(0, 8) })
+    writeLs(LS.tried, { at: Date.now(), vault: vaultTag() })
     setStatus({ phase: 'running', text: '', ask: null })
     try {
       const r = await sync(mode, arg)
@@ -779,7 +806,7 @@ function handle(kind, arg) {
 }
 async function ask(kind, arg) {
   const id = `${Date.now()}-${Math.random()}`
-  writeLs(LS.ask, { id, kind, arg })
+  writeLs(LS.ask, { id, kind, arg, vault: vaultTag() })
   await wait(700)
   if (readLs(LS.ack) === id || off.signal.aborted) return
   if (root()) handle(kind, arg)
@@ -789,7 +816,7 @@ function onStorage(e) {
   if (e.key === LS.status) redraw()
   if (e.key !== LS.ask || !e.newValue || !root()) return
   const m = readLs(LS.ask)
-  if (!m) return
+  if (!m || (m.vault && m.vault !== vaultTag())) return // 别的智库的窗口发来的
   writeLs(LS.ack, m.id)
   handle(m.kind, m.arg)
 }
@@ -876,7 +903,7 @@ function tick() {
   trackEditing()
   if (!root() || !supported()) return
   const last = readLs(LS.tried)
-  const since = last && last.vault === core.md5(root()).slice(0, 8) ? Date.now() - last.at : Infinity
+  const since = last && last.vault === vaultTag() ? Date.now() - last.at : Infinity
   const first = opened !== root()
   opened = root()
   // 新开一个小窗口也会走到这里,刚同步过就不再来
