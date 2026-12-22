@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">WeRead — Underlined page</title>
+  <defs><linearGradient id="tile" x1="28" y1="12" x2="222" y2="252" gradientUnits="userSpaceOnUse"><stop stop-color="#4f7f9d"/><stop offset="1" stop-color="#2f566f"/></linearGradient></defs>
+  <rect x="4" y="4" width="248" height="248" rx="58" fill="url(#tile)"/>
+  <path d="M121 78Q91 57 51 72V184Q91 170 121 191Z" fill="#fff7e8"/>
+  <path d="M135 78Q164 57 205 72V184Q164 170 135 191Z" fill="#fff7e8"/>
+  <g fill="none" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M72 101q12-1 26 5m-26 24q12-1 26 5m-26 24q12-1 26 5M158 106q14-6 28-5M158 159q14-6 28-5" stroke="#2f566f"/>
+    <path d="M155 134q5-8 10 0t10 0t10 0" stroke="#e0913f" stroke-width="8"/>
+  </g>
+</svg>

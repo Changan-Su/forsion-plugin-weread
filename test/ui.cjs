@@ -44,7 +44,7 @@ const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) {
   const st = () => s.ev(() => JSON.parse(localStorage.getItem('plugin.weread.status') || '{}'))
   const add = (book, ch, text) => s.ev((m) => { const l = JSON.parse(localStorage.getItem('fake.extra') || '[]'); l.push({ pos: 900 + l.length, ...m }); localStorage.setItem('fake.extra', JSON.stringify(l)) }, { book, ch, text })
   const settings = async () => {
-    await win.locator('body').press('Meta+Comma')
+    await s.ev(() => window.__weread.real.app.openSettings('plugin-settings')) // 书页弹层会拦快捷键
     const sp = await until(async () => { for (const p of app.windows()) if (p !== win && await p.locator('.settings-main').count().catch(() => 0)) return p }, 15000)
     if (!sp) throw new Error('设置窗口没开出来')
     sp.setDefaultTimeout(8000)
