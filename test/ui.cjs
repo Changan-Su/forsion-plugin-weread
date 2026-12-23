@@ -58,6 +58,7 @@ const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) {
     let sp = await settings()
     console.log('NOTE  设置窗口里有没有智库', await sp.evaluate(() => !!window.__weread.real.app.vaultRoot()), '锁互通', await sp.evaluate(async () => !!navigator.locks))
     await sp.screenshot({ path: path.join(REPO, '.raw/settings-empty.png') })
+    if (!SIZE) { await sp.evaluate(() => { window.open = (u) => { window.__opened = u } }); await sp.getByRole('button', { name: '去申请' }).click(); check('「去申请」打开微信读书的页面', await sp.evaluate(() => window.__opened) === 'https://weread.qq.com/r/weread-skills') }
     if (!SIZE) { await sp.locator('input[type="password"]').fill('WRONG'); await sp.getByRole('button', { name: '连接', exact: true }).last().click(); check('错的 Key 说人话', await until(() => sp.getByText('不认这把 API Key').count(), 5000)); await sp.screenshot({ path: path.join(REPO, '.raw/settings-bad.png') }) }
     await sp.locator('input[type="password"]').fill('TEST-KEY'); const t0 = Date.now()
     await sp.getByRole('button', { name: '连接', exact: true }).last().click()

@@ -488,7 +488,7 @@ const core = (() => {
 const TEXT = {
   zh: {
     title: '微信读书', cmdSync: '微信读书：立即同步', cmdOpen: '微信读书：打开书架',
-    connect: '连接', keyRow: 'API Key', keyDesc: '在微信读书里申请。只存在这台电脑的系统加密存储里。', keySaved: '已保存。要换一把就在这里粘贴新的。', keyPh: '粘贴 API Key', keyPhSaved: '已保存，留空就不变', save: '连接',
+    connect: '连接', keyRow: 'API Key', keyDesc: '只存在这台电脑的系统加密存储里。', getRow: '还没有 Key？', getDesc: '打开微信读书的 Skill 页面，登录微信读书账号，点「创建 Key」再点「复制 Key」，回到这里粘贴。', getBtn: '去申请', keySaved: '已保存。要换一把就在这里粘贴新的。', keyPh: '粘贴 API Key', keyPhSaved: '已保存，留空就不变', save: '连接',
     disconnect: '断开', disconnectRow: '断开连接', disconnectDesc: '删掉存着的 Key，不再同步。书架和书页都留着。',
     sync: '同步', syncRow: '状态', syncBtn: '立即同步', openRow: '书架', openBtn: '打开',
     never: '还没有同步过', last: '上次同步：{at}', lastAdded: '上次同步：{at}，新增 {n} 条', running: '正在同步…', reading: '正在读取 {i} / {n} 本…',
@@ -506,7 +506,7 @@ const TEXT = {
   },
   en: {
     title: 'WeRead', cmdSync: 'WeRead: Sync now', cmdOpen: 'WeRead: Open bookshelf',
-    connect: 'Connection', keyRow: 'API key', keyDesc: 'Get one in WeRead. It is kept only in this computer\'s encrypted storage.', keySaved: 'Saved. Paste a new one here to replace it.', keyPh: 'Paste your API key', keyPhSaved: 'Saved, leave empty to keep it', save: 'Connect',
+    connect: 'Connection', keyRow: 'API key', keyDesc: 'Kept only in this computer\'s encrypted storage.', getRow: 'No key yet?', getDesc: 'Open the WeRead Skill page, sign in with your WeRead account, choose "创建 Key" (create), then "复制 Key" (copy), and paste it here.', getBtn: 'Get a key', keySaved: 'Saved. Paste a new one here to replace it.', keyPh: 'Paste your API key', keyPhSaved: 'Saved, leave empty to keep it', save: 'Connect',
     disconnect: 'Disconnect', disconnectRow: 'Disconnect', disconnectDesc: 'Removes the saved key and stops syncing. Your bookshelf stays.',
     sync: 'Sync', syncRow: 'Status', syncBtn: 'Sync now', openRow: 'Bookshelf', openBtn: 'Open',
     never: 'Not synced yet', last: 'Last synced: {at}', lastAdded: 'Last synced: {at}, {n} added', running: 'Syncing…', reading: 'Reading book {i} of {n}…',
@@ -528,6 +528,7 @@ const t = (key, vars = {}) => (TEXT[uiLang()][key] ?? key).replace(/\{(\w+)\}/g,
 const errText = (e) => (TEXT.zh[`e.${e.code}`] ? t(`e.${e.code}`, { d: e.detail }) : t('e.other', { d: e.code || '?' }))
 
 const PERIOD = 6 * 3600_000, TICK = 60_000, SETTLE = 1500
+const KEY_PAGE = 'https://weread.qq.com/r/weread-skills'
 const KEY = 'api-key', LEDGER = 'ledger.json'
 // 几个窗口(主窗口、设置窗口)各跑一份插件:同步靠一把锁只跑一次,状态和请求经 localStorage 传。
 const RUN_LOCK = 'forsion-weread-run', EDIT_LOCK = 'forsion-weread-editing'
@@ -876,6 +877,7 @@ function mountSettings(page) {
       id: 'key', title: t('connect'), items: [
         { type: 'input', id: 'key', inputType: 'password', title: t('keyRow'), desc: keyMsg || (saved ? t('keySaved') : t('keyDesc')), placeholder: saved ? t('keyPhSaved') : t('keyPh'), button: { label: t('save'), kind: 'primary', onClick: connect } },
         ...(saved ? [{ type: 'button', id: 'off', title: t('disconnectRow'), desc: t('disconnectDesc'), buttons: [{ label: t('disconnect'), onClick: disconnect }] }] : []),
+        { type: 'button', id: 'get', title: t('getRow'), desc: t('getDesc'), buttons: [{ label: t('getBtn'), onClick: () => { window.open(KEY_PAGE, '_blank') } }] },
       ],
     }]
     if (s.phase === 'ask' && s.ask) {
