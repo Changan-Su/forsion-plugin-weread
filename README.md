@@ -37,6 +37,18 @@
 
 插件由第三方制作，不是微信读书官方出品。名称和图标属于腾讯。
 
+## English
+
+Syncs the WeChat Reading (WeRead) books you highlighted or commented on into a Forsion database: covers, status and progress in a gallery, and each book opens to its highlights and thoughts by chapter.
+
+1. Open <https://weread.qq.com/r/weread-skills>, sign in, choose "创建 Key" (create), then "复制 Key" (copy).
+2. Settings → Plugin settings → WeRead: paste the key and press Connect.
+3. The WeRead icon on the left opens your bookshelf once the first sync is done.
+
+It syncs when Forsion opens, then every 6 hours. What you write in a book page is never changed; later syncs only add new highlights and thoughts, and update cells you haven't edited. Highlights and books you delete are not added back. The key is kept in your computer's encrypted storage. Requires Forsion 2.14.3 or later on desktop with a local vault.
+
+This is an unofficial third-party plugin. The WeRead name and icon belong to Tencent.
+
 ## 开发
 
 ```bash
