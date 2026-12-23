@@ -19,7 +19,7 @@ const count = (s, x) => s.split(x).length - 1
 const ID = 'wr-10001'
 const synced = async (n = 2, o) => { const w = makeWeread(n), h = makeHost(w, o); const s = await h.session(); A.equal(s.phase, 'ok', JSON.stringify(s)); return { w, h } }
 /** 除了新加的块,原来每一个字都按原顺序在。 */
-const keeps = (before, after) => { let i = 0; for (const l of after.split('\n')) if (l === before.split('\n')[i]) i++; return i >= before.split('\n').length - 1 }
+const keeps = (before, after) => { let i = 0; for (const ch of after) if (ch === before[i]) i++; return i === before.length }
 
 T('首次同步:列、视图、行、书页都对', async () => {
   const { h } = await synced()
@@ -78,6 +78,30 @@ T('R2 用户删掉的划线、整章、整本书都不加回来', async () => {
   w.mark(w.books[0], 2, 500, '新的'); w.mark(w.books[1], 2, 500, '新的'); await h.session('weread.sync')
   const b = h.row(ID).body
   A.ok(!b.includes('高处不胜寒') && !b.includes('第一章') && b.includes('> [!quote|〰️] 新的')); A.equal(h.db().rows.length, 1)
+})
+T('同一章里文字相同的两条划线:都写进去;删掉一条后再来第三条也不多不少', async () => {
+  const { w, h } = await synced(1); w.mark(w.books[0], 1, 300, '重复的话'); await h.session(); w.mark(w.books[0], 1, 400, '重复的话'); await h.session(); await h.session('weread.sync'); A.equal(count(h.row(ID).body, '重复的话'), 2)
+  h.edit(ID, (b) => b.replace(/> \[!quote\|〰️\] 重复的话\n/, '')); await h.session('weread.sync'); A.equal(count(h.row(ID).body, '重复的话'), 1)
+  w.mark(w.books[0], 1, 500, '重复的话'); await h.session(); await h.session('weread.sync'); A.equal(count(h.row(ID).body, '重复的话'), 2)
+})
+T('R2 接上书架时没列出的书后来又出现:用户删过的不加回来,之后新的照常追加', async () => {
+  const { w, h } = await synced(2); const away = w.books.shift(); h.data.clear(); await h.session(); const p = h.boot(); await h.idle(); clickAsk(h, 0); await sleep(20); await h.idle(); p.stop()
+  h.edit(ID, (b) => b.replace(/> \[!quote\|〰️\] 我欲[^\n]*\n\n/, '')); w.books.unshift(away); await h.session(); A.ok(!h.row(ID).body.includes('我欲乘风'))
+  w.mark(away, 1, 700, '回来以后的'); await h.session(); A.equal(count(h.row(ID).body, '回来以后的'), 1); A.ok(!h.row(ID).body.includes('我欲乘风'))
+})
+T('翻页翻不动:书单报错不建半份;想法照写,这本下次再看', async () => {
+  const w = makeWeread(1), h = makeHost(w), orig = w.request; let stuck = '/user/notebooks'
+  w.request = async (u, i) => { if (i?.body) i = { ...i, body: JSON.stringify({ ...JSON.parse(i.body), lastSort: undefined }) }; const x = await orig(u, i); if (!i?.body?.includes(stuck)) return x; const d = x.json(); return { ...x, json: () => ({ ...d, hasMore: 1, synckey: 0 }) } }
+  A.equal((await h.session()).code, 'reply'); A.equal(h.vault.size, 0); stuck = '/review/list/mine'; A.equal((await h.session()).phase, 'ok')
+  w.request = orig; w.books[0].reviews.push({ review: { reviewId: 'late', type: 1, chapterUid: 1, range: '9-9', content: '漏下的想法' } }); await h.session(); A.equal(count(h.row(ID).body, '漏下的想法'), 1)
+})
+T('断开连接:正在跑的同步停下,不写书架', async () => {
+  const w = makeWeread(3), h = makeHost(w); let g; w.hook = async (n) => { if (n === '/book/info' && !w.cut) { w.cut = true; h.page.mount({ update: (x) => { g = x.groups } }); await sleep(3); await g[0].items[1].buttons[0].onClick() } }
+  const s = await h.session(); A.equal(s.phase, 'idle'); A.equal(h.vault.size, 0); A.equal(h.secrets.size, 0)
+})
+T('换了智库:上一个智库的待确认项不显示', async () => {
+  const { h } = await synced(1); h.vault.delete(h.shelf); A.equal((await h.session()).phase, 'ask'); h.root = '/other'; h.secrets.clear(); h.ls.set('plugin.weread.tried', JSON.stringify({ at: Date.now(), vault: core.md5('/other').slice(0, 8) }))
+  const p = h.boot(); let g; const un = h.page.mount({ update: (x) => { g = x.groups } }); await sleep(3); A.ok(!g.some((x) => x.id === 'ask')); un(); p.stop()
 })
 T('R2 同步途中删掉的书也不加回来', async () => {
   const { w, h } = await synced(); w.mark(w.books[0], 1, 99, '新划线')
@@ -261,6 +285,7 @@ T('封面域名没声明 / 取不到:照常同步,下次补上;用户换过的�
 T('Key 和书里的内容不出现在清单、状态、诊断、提示里', async () => {
   const { h } = await synced(); await h.session('weread.sync')
   const rest = [...h.data.values(), ...h.appData.values(), ...h.ls.values(), JSON.stringify(h.notes)].join('\n')
+  A.ok(h.w.calls.every((c) => (c.cover ? !c.auth : c.auth === 'Bearer SECRET-KEY-123')))
   A.ok(!rest.includes('SECRET-KEY')); A.ok(![...h.vault.values()].join('').includes('SECRET-KEY')); A.ok(!h.appData.get('diagnostics.json').match(/[一-龥]/), h.appData.get('diagnostics.json')); A.ok(!rest.includes('/vault'))
 })
 T('设置页:填 Key 先验再存;错的不存;断开只删 Key', async () => {

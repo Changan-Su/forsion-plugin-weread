@@ -4,7 +4,8 @@
  * 前半段 core 是纯函数(check.mjs 单独拿出来测),后半段接宿主。
  * 会丢用户内容的几条规矩:
  *  - 书页只插入,不改不删已有的字(insertItems 按偏移插入)。
- *  - 已同步清单(ledger.json)只在从磁盘读回、确认写进去之后才记;读不到或解析不了就停,不当成空。
+ *  - 划线只有从磁盘读回、确认在书页里,才在清单(ledger.json)里算同步过。写表前清单里只预记打算写的单元格(next)和新书(fresh)。
+ *    清单读不到或解析不了就停,不当成空。
  *  - 光标在书页里时不写:宿主换掉正文后光标会跳到文末,用户接着打的字会接进最后一条划线。
  */
 const core = (() => {
@@ -114,7 +115,25 @@ const core = (() => {
   const blockKey = (chapterLabel, kind, text) => `${norm(chapterLabel)}|${kind}|${norm(text)}`
   const itemKey = (item, label, lang) => blockKey(label, item.kind, linesOf(item.text).join('') + (item.source ? WORDS[lang].source + linesOf(item.source).join('') : ''))
   /** 书页里现有的划线和想法。 */
-  const presentKeys = (body) => new Set(scan(body || '').blocks.map((b) => `${b.chapter}|${b.kind}|${norm(b.lines.join(''))}`))
+  const presentKeys = (body) => tally(scan(body || '').blocks.map((b) => `${b.chapter}|${b.kind}|${norm(b.lines.join(''))}`))
+  function tally(keys) { const m = new Map(); for (const k of keys) m.set(k, (m.get(k) || 0) + 1); return m }
+  /** 书页里已经有哪几条、还缺哪几条。同一章里文字相同的划线按条数对;base = 其中属于以前同步过的条数。 */
+  function split(body, plan, lang) {
+    const left = presentKeys(body)
+    for (const [k, n] of Object.entries(plan.base || {})) left.set(k, (left.get(k) || 0) - n)
+    const have = [], todo = []
+    for (const it of plan.items) {
+      const k = itemKey(it, plan.labels[it.chapter], lang), n = left.get(k) || 0
+      if (n > 0) { left.set(k, n - 1); have.push(it) } else todo.push(it)
+    }
+    return { have, todo }
+  }
+  /** old = 清单里记过的划线。用户删掉的不占条数,所以取书页里实际剩下的。 */
+  function baseOf(body, old, labels, lang) {
+    const now = presentKeys(body), out = {}
+    for (const [k, n] of tally(old.filter((it) => labels[it.chapter]).map((it) => itemKey(it, labels[it.chapter], lang)))) if (now.get(k)) out[k] = Math.min(n, now.get(k))
+    return out
+  }
 
   /** 把新划线插进对应章节末尾。只插入,原有的字一个不动。groups = [{ label, order, items }];orderOf = 章节名 → 顺序。 */
   function insertItems(body, groups, orderOf, lang) {
@@ -259,8 +278,7 @@ const core = (() => {
     return [...by].map(([uid, list]) => ({ label: plan.labels[uid], order: plan.orders[uid], items: list }))
   }
   function applyItems(body, plan, lang) {
-    const have = presentKeys(body)
-    const todo = plan.items.filter((it) => !have.has(itemKey(it, plan.labels[it.chapter], lang)))
+    const { todo } = split(body, plan, lang)
     if (!todo.length) return body
     const orderOf = new Map(Object.entries(plan.labels).map(([uid, label]) => [norm(label), plan.orders[uid]]))
     return insertItems(body, groupsOf(plan, todo, lang), orderOf, lang)
@@ -334,14 +352,11 @@ const core = (() => {
         if (wrote) { delete book.fresh; delete book.next }
         continue
       }
-      const have = presentKeys(row.body ?? '')
-      let all = true
-      for (const it of plan.items) {
-        if (have.has(itemKey(it, plan.labels[it.chapter], lang))) { for (const k of it.ids) book.done[k] = 1; book.chapters[it.chapter] = plan.labels[it.chapter] } else all = false
-      }
+      const { have, todo } = split(row.body ?? '', plan, lang)
+      for (const it of have) { for (const k of it.ids) book.done[k] = 1; book.chapters[it.chapter] = plan.labels[it.chapter] }
       for (const [id, v] of Object.entries(book.next || {})) if (same(row.cells[id], v)) book.cells[id] = v ?? null
       delete book.next; delete book.fresh
-      if (all) { if (plan.sig) book.sig = plan.sig } else missing.push(plan.bookId)
+      if (!todo.length) { if (plan.sig) book.sig = plan.sig } else missing.push(plan.bookId)
     }
     return { ledger: next, missing }
   }
@@ -383,7 +398,7 @@ const core = (() => {
 
   // ── 网关 ────────────────────────────────────────────────────────────────
   const AUTH_CODES = new Set([-2010, -2012, -2013, 401, 403])
-  /** request = ctx.net.request。每个接口失败重试两次;Key 不对不重试。 */
+  /** request = ctx.net.request。网络错误、429 和 5xx 重试两次,其他错误直接抛出。 */
   function gateway(request, key, { sleep, onShape, alive }) {
     return async function call(api, params = {}) {
       for (let tryNo = 0; ; tryNo++) {
@@ -435,7 +450,8 @@ const core = (() => {
       }
       const last = data.books[data.books.length - 1]
       if (!num(data.hasMore) && data.hasMore !== true) break
-      if (!data.books.length || books.size === before) break
+      if (!data.books.length) break
+      if (books.size === before || page === 199) throw fail('reply', '/user/notebooks') // 还说有下一页,却翻不动
       lastSort = last.sort
     }
     return [...books.values()].sort((a, b) => b.sort - a.sort)
@@ -444,12 +460,14 @@ const core = (() => {
   async function fetchReviews(call, bookId) {
     const out = [], seen = new Set()
     let synckey = 0, whole = true
+    seen.add(0)
     for (let page = 0; page < 200; page++) {
       const data = await call('/review/list/mine', { bookid: bookId, synckey, count: 100 })
       const list = Array.isArray(data.reviews) ? data.reviews : []
       if (!Array.isArray(data.reviews)) whole = false
       out.push(...list)
-      if ((!num(data.hasMore) && data.hasMore !== true) || !list.length || data.synckey === undefined || seen.has(data.synckey)) break
+      if ((!num(data.hasMore) && data.hasMore !== true) || !list.length) break
+      if (data.synckey === undefined || seen.has(data.synckey) || page === 199) { whole = false; break } // 翻不动:取到的照常追加,这本下次再看
       seen.add(data.synckey); synckey = data.synckey
     }
     return { list: out, whole }
@@ -463,7 +481,7 @@ const core = (() => {
     return { items: toItems(Array.isArray(marks.updated) ? marks.updated : [], reviews.list), chapters: chapterMap(ch), whole: Array.isArray(marks.updated) && reviews.whole }
   }
 
-  return { WORDS, COL_TYPES, REVIEW, NONE, md5, readerUrl, norm, escapeLine, callout, scan, presentKeys, itemKey, insertItems, chapterMap, toItems, cellsOf, rating, readingTime, day, rowId, same, owns, intend, emptyBody, applyItems, placeChapters, newRow, newShelf, applyPlans, confirm, emptyLedger, freshBook, parseLedger, parseShelf, isShelf, shelfLang, shapeOf, gateway, fetchNotebooks, fetchNotes, fail, num, isObj }
+  return { WORDS, COL_TYPES, REVIEW, NONE, md5, readerUrl, norm, escapeLine, callout, scan, presentKeys, itemKey, split, baseOf, insertItems, chapterMap, toItems, cellsOf, rating, readingTime, day, rowId, same, owns, intend, emptyBody, applyItems, placeChapters, newRow, newShelf, applyPlans, confirm, emptyLedger, freshBook, parseLedger, parseShelf, isShelf, shelfLang, shapeOf, gateway, fetchNotebooks, fetchNotes, fail, num, isObj }
 })()
 /* @@HOST */
 
@@ -513,7 +531,7 @@ const PERIOD = 6 * 3600_000, TICK = 60_000, SETTLE = 1500
 const KEY = 'api-key', LEDGER = 'ledger.json'
 // 几个窗口(主窗口、设置窗口)各跑一份插件:同步靠一把锁只跑一次,状态和请求经 localStorage 传。
 const RUN_LOCK = 'forsion-weread-run', EDIT_LOCK = 'forsion-weread-editing'
-const LS = { status: 'plugin.weread.status', ask: 'plugin.weread.ask', ack: 'plugin.weread.ack', tried: 'plugin.weread.tried', told: 'plugin.weread.told' }
+const LS = { status: 'plugin.weread.status', ask: 'plugin.weread.ask', ack: 'plugin.weread.ack', tried: 'plugin.weread.tried', told: 'plugin.weread.told', cut: 'plugin.weread.cut' }
 
 const off = new AbortController()
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -525,9 +543,10 @@ const supported = () => !!(ctx.net && ctx.secrets && ctx.storage && ctx.app.muta
 
 // ── 状态 ──────────────────────────────────────────────────────────────────
 const pages = new Set()
-const status = () => readLs(LS.status) || {}
+// 换了智库,上一个智库的结果和待确认项就不作数
+const status = () => { const s = readLs(LS.status) || {}; return s.vault && root() && s.vault !== vaultTag() ? {} : s }
 const redraw = () => { for (const p of pages) p() }
-function setStatus(patch) { writeLs(LS.status, { ...status(), ...patch }); redraw() }
+function setStatus(patch) { writeLs(LS.status, { ...status(), ...patch, vault: vaultTag() }); redraw() }
 
 // ── 书页正在编辑吗 ────────────────────────────────────────────────────────
 // 光标在记录页正文里时拿着共享锁;写表前拿独占锁,拿到就说明所有窗口都没人在书页里打字。窗口关掉锁自动放。
@@ -574,22 +593,25 @@ async function readKey() {
   if (!key) throw core.fail('no_key')
   return key
 }
-async function findShelves() {
+/** 库里像书架的表,和清单里的书重合最多的排最前。 */
+async function findShelves(ledger) {
+  const ids = new Set(Object.keys(ledger ? ledger.books : {}).map(core.rowId))
   const out = []
   for (const p of await ctx.app.listFiles()) {
     if (!/\.db$/i.test(p)) continue
     const text = await ctx.app.readFile(p)
     if (!text || !text.includes('"wr-')) continue
-    try { if (core.isShelf(core.parseShelf(text))) out.push(p) } catch { /* 读不懂的表不是候选 */ }
+    try { const d = core.parseShelf(text); if (core.isShelf(d)) out.push({ p, n: d.rows.filter((r) => ids.has(r.id)).length }) } catch { /* 读不懂的表不是候选 */ }
   }
-  return out
+  return out.sort((a, b) => b.n - a.n).map((x) => x.p)
 }
 
 /** 一次同步。mode:auto / manual / adopt(接上已有书架)/ relink(书架挪了地方)/ recreate(重建)。 */
 async function sync(mode, arg) {
   const home = root()
   if (!home) throw core.fail('vault')
-  const alive = () => { if (off.signal.aborted || root() !== home) throw core.fail('stopped') }
+  const began = Date.now()
+  const alive = () => { if (off.signal.aborted || root() !== home || readLs(LS.cut) >= began) throw core.fail('stopped') }
   const store = ctx.storage.vault()
   if (!store) throw core.fail('vault')
   const save = async (l) => { alive(); await store.write(LEDGER, JSON.stringify(l)) }
@@ -605,7 +627,7 @@ async function sync(mode, arg) {
     alive()
     if (text !== null) shelf = core.parseShelf(text)
     if (shelf && !ledger.creating && !core.isShelf(shelf) && Object.keys(ledger.books).length) shelf = null // 同一个位置换成了别的表
-    if (!shelf && !ledger.creating) throw Object.assign(core.fail('missing'), { ask: { kind: 'missing', was: ledger.dbPath, now: (await findShelves())[0] || '' } })
+    if (!shelf && !ledger.creating) throw Object.assign(core.fail('missing'), { ask: { kind: 'missing', was: ledger.dbPath, now: (await findShelves(ledger))[0] || '' } })
     if (ledger.creating && shelf && !core.isShelf(shelf)) throw core.fail('exists', ledger.dbPath)
     if (ledger.creating && !shelf) ledger = null // 上次停在建书架之前:什么都没留下,重新来
   }
@@ -643,7 +665,7 @@ async function sync(mode, arg) {
           const [progress, info, notes] = await Promise.all([call('/book/getprogress', { bookId: b.bookId }), need ? call('/book/info', { bookId: b.bookId }) : null, need ? core.fetchNotes(call, b.bookId) : null])
           got.push({ b, known, progress: progress.book, info, notes })
         } catch (e) {
-          // 第一次要么全有要么不建;之后单本出错只跳过这一本
+          // 第一次要么全有要么不建;之后接口报错或返回认不出时只跳过这一本,断网和 Key 失效停下整次
           if (!ledger || (e.code !== 'api' && e.code !== 'reply')) { i = books.length; throw e }
           failed.push(b.bookId)
         }
@@ -659,7 +681,11 @@ async function sync(mode, arg) {
       if (!g.known && !items.length) continue // 只有书签之类,没有划线和想法
       const fresh = items.filter((it) => !g.known || !it.ids.some((k) => g.known.done[k]))
       const place = core.placeChapters(fresh, g.notes ? g.notes.chapters : new Map(), g.known ? g.known.chapters : {}, lang)
-      plans.push({ bookId: g.b.bookId, cover: g.b.cover, items: fresh, ...place, cells: core.cellsOf(g.b, g.progress, g.info, lang), sig: g.notes && g.notes.whole ? g.b.sig : '' })
+      const row = shelf ? shelf.rows.find((x) => x.id === core.rowId(g.b.bookId)) : null
+      const plan = { bookId: g.b.bookId, cover: g.b.cover, items: fresh, ...place, base: row && g.known ? core.baseOf(row.body ?? '', items.filter((it) => !fresh.includes(it)), place.labels, lang) : {}, cells: core.cellsOf(g.b, g.progress, g.info, lang), sig: g.notes && g.notes.whole ? g.b.sig : '' }
+      // 接上书架那次微信读书没列出这本,现在又有了:先建清单,下次起才追加
+      if (ledger && row && !g.known) adoptBook(ledger, plan, row, lang)
+      else plans.push(plan)
     }
 
     if (mode === 'adopt') return await adopt(arg, shelf, plans, lang, save)
@@ -721,21 +747,24 @@ async function sync(mode, arg) {
   }
 }
 
-/** 接上一份没有清单的书架:现在微信读书里有的全部算同步过,缺的不补。 */
+/** 给书架里已有、清单里没有的一本书建清单:微信读书里现有的全部算同步过,缺的当作用户删掉的,不补。返回缺几条。 */
+function adoptBook(ledger, p, row, lang) {
+  const book = (ledger.books[p.bookId] = core.freshBook())
+  if (!row) return 0
+  const { have, todo } = core.split(row.body ?? '', p, lang)
+  for (const it of p.items) for (const k of it.ids) book.done[k] = 1
+  for (const it of have) book.chapters[it.chapter] = p.labels[it.chapter]
+  for (const [id, v] of Object.entries(p.cells)) if (core.same(row.cells[id], v)) book.cells[id] = v ?? null
+  if (p.sig) book.sig = p.sig
+  return todo.length
+}
 async function adopt(path, shelf, plans, lang, save) {
   const l = core.emptyLedger(path, lang)
   let lost = 0, books = 0
   for (const p of plans) {
     const row = shelf.rows.find((r) => r.id === core.rowId(p.bookId))
-    const book = (l.books[p.bookId] = core.freshBook())
-    if (!row) { books++; continue }
-    const have = core.presentKeys(row.body ?? '')
-    for (const it of p.items) {
-      for (const k of it.ids) book.done[k] = 1
-      if (have.has(core.itemKey(it, p.labels[it.chapter], lang))) book.chapters[it.chapter] = p.labels[it.chapter]; else lost++
-    }
-    for (const [id, v] of Object.entries(p.cells)) if (core.same(row.cells[id], v)) book.cells[id] = v ?? null
-    if (p.sig) book.sig = p.sig
+    if (!row) books++
+    lost += adoptBook(l, p, row, lang)
   }
   await save(l)
   return { adopted: { n: lost, b: books } }
@@ -790,8 +819,8 @@ async function run(mode, arg) {
       const err = code ? e : core.fail('other', String((e && e.name) || 'error'))
       setStatus({ phase: e.ask ? 'ask' : 'error', code: err.code, detail: err.detail, ask: e.ask || null })
       if (code === 'no_key' && mode === 'auto') return
-      if (mode === 'auto' && readLs(LS.told) === err.code) return // 同一个毛病自动同步只说一次,好了再重新算
-      writeLs(LS.told, err.code)
+      if (mode === 'auto' && readLs(LS.told) === `${vaultTag()}/${err.code}`) return // 同一个毛病自动同步只说一次,好了再重新算
+      writeLs(LS.told, `${vaultTag()}/${err.code}`)
       const act = ctx.app.openSettings ? { action: { label: t('goto'), run: () => ctx.app.openSettings('plugin-settings') } } : {}
       ctx.notify?.(e.ask ? t('ask') : errText(err), { level: 'warning', title: e.ask ? undefined : t('failT'), key: 'weread', ...act })
     }
@@ -799,7 +828,7 @@ async function run(mode, arg) {
 }
 
 // ── 窗口之间传话 ──────────────────────────────────────────────────────────
-// 设置在单独的窗口里:用户点完多半就关掉它,所以先请开着智库的窗口去做,没人应再自己来。
+// 设置在单独的窗口里,关掉它,在它里面跑的同步就断了。所以先请开着同一个智库的窗口去做,700ms 没人应再自己来。
 function handle(kind, arg) {
   if (kind === 'open') return openShelf()
   return run(kind, arg)
@@ -873,13 +902,14 @@ function mountSettings(page) {
     try {
       const call = core.gateway((u, i) => ctx.net.request(u, i), key, { sleep: wait, onShape() {}, alive() { if (off.signal.aborted) throw core.fail('stopped') } })
       await call('/user/notebooks', { count: 1 })
+      writeLs(LS.cut, null)
       try { await ctx.secrets.set(KEY, key) } catch { throw core.fail('secret_save') }
       saved = true; keyMsg = t('connected'); draw()
       ask('manual')
     } catch (e) { keyMsg = errText(e && e.code ? e : { code: 'other', detail: '' }); draw() }
   }
   async function disconnect() {
-    try { await ctx.secrets.delete(KEY); saved = false; keyMsg = '' } catch { keyMsg = t('e.secret') }
+    try { await ctx.secrets.delete(KEY); writeLs(LS.cut, Date.now()); saved = false; keyMsg = '' } catch { keyMsg = t('e.secret') }
     draw()
   }
   pages.add(draw)

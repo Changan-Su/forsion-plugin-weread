@@ -1,4 +1,4 @@
-// 假宿主:内存里的智库 + 和真宿主同一口径的 mutateDb(比对交换、冲突重放、坏文件不进回调)+ Web Locks。
+// 假宿主:内存里的智库 + mutateDb 的比对交换、冲突重放、坏文件不进回调 + Web Locks。不检查 manifest 的 network。
 import { readFileSync } from 'node:fs'
 export const SRC = readFileSync(new URL('../main.js', import.meta.url), 'utf8')
 export const makeWeread = new Function(`${readFileSync(new URL('./fake-gateway.js', import.meta.url), 'utf8')};return makeWeread`)()

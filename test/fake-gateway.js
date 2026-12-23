@@ -28,7 +28,7 @@ function makeWeread(n = 2) {
   const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGNkaGBgYGBgYmBgYIBRAAWCAJGBqGoQAAAAAElFTkSuQmCC'), (c) => c.charCodeAt(0))
   w.request = async (url, init = {}) => {
     if (w.offline) throw Object.assign(new Error('offline'), { code: 'net_failed' })
-    if (!url.startsWith('https://i.weread.qq.com/')) { if (w.coverError) throw Object.assign(new Error('x'), { code: w.coverError }); w.calls.push({ cover: url }); return reply(200, w.cover ? w.cover(url) : PNG) }
+    if (!url.startsWith('https://i.weread.qq.com/')) { if (w.coverError) throw Object.assign(new Error('x'), { code: w.coverError }); w.calls.push({ cover: url, auth: init.headers && init.headers.Authorization }); return reply(200, w.cover ? w.cover(url) : PNG) }
     const body = JSON.parse(init.body), name = body.api_name
     w.calls.push({ api: name, body, auth: init.headers.Authorization })
     if (w.hook) await w.hook(name, body)
