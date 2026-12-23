@@ -7,7 +7,7 @@
   "minAppVersion": "2.14.3",
   "isDesktopOnly": true,
   "main": "main.js",
-  "network": ["i.weread.qq.com", "cdn.weread.qq.com", "res.weread.qq.com", "wfqqreader-1252317822.image.myqcloud.com", "weread-1258476243.file.myqcloud.com"],
+  "network": ["i.weread.qq.com", "cdn.weread.qq.com", "res.weread.qq.com", "wfqqreader-1252317822.image.myqcloud.com", "weread-1258476243.file.myqcloud.com", "wrco-40036.sh.gfp.tencent-cloud.com"],
   "description": "把微信读书里有划线或想法的书同步成一份书架：画廊里看封面和进度，点开一本就是按章节排好的划线和想法。你在书页里写的字不会被改动，再次同步只追加新的划线和想法，并更新进度、时长这些你没改过的格子。",
   "descriptionEn": "Syncs the WeRead books you highlighted or commented on into a bookshelf: covers and progress in a gallery, and each book opens to its highlights and thoughts by chapter. What you write in a book page is never changed. Later syncs add new highlights and thoughts, and update cells such as progress that you haven't changed.",
   "onboarding": {

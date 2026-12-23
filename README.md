@@ -31,7 +31,7 @@
 | API Key | 系统的加密存储。不进智库、清单、日志 |
 | 诊断记录 `diagnostics.json` | 插件数据文件夹。只有接口返回的字段名和类型、封面在哪些域名、出错的接口名和代号，没有书名和划线 |
 
-插件访问 `i.weread.qq.com`（接口），以及放封面图的 `cdn.weread.qq.com`、`res.weread.qq.com`、`wfqqreader-1252317822.image.myqcloud.com`、`weread-1258476243.file.myqcloud.com`。封面在别的域名上的书没有封面，域名会记进诊断记录；写进 `manifest.json` 的 `network` 后，下次同步会补上。
+插件访问 `i.weread.qq.com`（接口），以及放封面图的 `cdn.weread.qq.com`、`res.weread.qq.com`、`wfqqreader-1252317822.image.myqcloud.com`、`weread-1258476243.file.myqcloud.com`、`wrco-40036.sh.gfp.tencent-cloud.com`（`res.weread.qq.com` 会跳转到这里）。封面在别的域名上的书没有封面，域名会记进诊断记录；写进 `manifest.json` 的 `network` 后，下次同步会补上。
 
 两台电脑用同一份智库时，清单各记各的：在一台上删掉、另一台还没同步过的划线，另一台会加回来。第二台电脑第一次同步会先问要不要接上现有的书架。
 

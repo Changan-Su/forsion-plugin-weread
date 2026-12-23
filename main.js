@@ -824,7 +824,11 @@ async function fetchCovers(plans, ledger, shelf, dir, lang, hosts, alive) {
       p.cells.cover = rel
     } catch (e) {
       alive()
-      if (e && e.code === 'net_domain_not_declared') blocked.add(host)
+      if (e && e.code === 'net_domain_not_declared') {
+        blocked.add(host)
+        const to = (/^([\w.-]+) is not in/.exec(e.message || '') || [])[1] // 声明过的域名可能跳转到没声明的
+        if (to && to !== host) hosts[host] = { ...(hosts[host] || {}), to }
+      }
       hosts[host] = { ...(hosts[host] || {}), [(e && e.code) || 'error']: 1 }
     }
   }

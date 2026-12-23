@@ -341,7 +341,7 @@ T('编辑器改写过转义后仍认得出;想法没有对应划线时带上原�
   const rewritten = `### 一\n\n${core.callout(it[1], 'zh').replace(/\\_x\\_/, '*x*').replace(/\\&amp;/, '&')}\n`; A.ok(core.presentKeys(rewritten).has(core.itemKey(it[1], '一', 'zh')))
 })
 T('manifest:域名、id、双语齐', () => {
-  const m = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8')); A.match(m.id, /^[a-z0-9][a-z0-9-]*$/); A.deepEqual(m.network, ['i.weread.qq.com', 'cdn.weread.qq.com', 'res.weread.qq.com', 'wfqqreader-1252317822.image.myqcloud.com', 'weread-1258476243.file.myqcloud.com']); const sp = JSON.parse(readFileSync(new URL('./spaces/weread/space.json', import.meta.url), 'utf8')); A.equal(sp.layout.main[0].type, `plugin:${m.id}:shelf`); A.equal(sp.version, m.version); A.ok(m.nameEn && m.descriptionEn && m.onboarding.en)
+  const m = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8')); A.match(m.id, /^[a-z0-9][a-z0-9-]*$/); A.deepEqual(m.network, ['i.weread.qq.com', 'cdn.weread.qq.com', 'res.weread.qq.com', 'wfqqreader-1252317822.image.myqcloud.com', 'weread-1258476243.file.myqcloud.com', 'wrco-40036.sh.gfp.tencent-cloud.com']); const sp = JSON.parse(readFileSync(new URL('./spaces/weread/space.json', import.meta.url), 'utf8')); A.equal(sp.layout.main[0].type, `plugin:${m.id}:shelf`); A.equal(sp.version, m.version); A.ok(m.nameEn && m.descriptionEn && m.onboarding.en)
   const X = new Function(`${SRC.slice(SRC.indexOf('const TEXT = {'), SRC.indexOf('const uiLang'))};return TEXT`)(); A.deepEqual(Object.keys(X.zh), Object.keys(X.en)); A.ok(!/console\.log|innerHTML/.test(SRC))
 })
 
