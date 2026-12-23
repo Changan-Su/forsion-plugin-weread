@@ -52,6 +52,10 @@ T('偶尔有请求没发出去:重试后照样建出完整书架,诊断里只记
   const h = makeHost(w); A.equal((await h.session()).phase, 'ok'); A.equal(h.db().rows.length, 12)
   const d = h.appData.get('diagnostics.json'); A.ok(d.includes('offline ERR_CONNECTION_RESET')); A.ok(!d.includes('secret.example'))
 })
+T('时长认 readingTime,也认 recordReadingTime;没有大图时用小图', async () => {
+  A.equal(core.cellsOf({ bookId: '1' }, { recordReadingTime: 0, readingTime: 5400 }, null, 'zh').time, '1时30分'); A.equal(core.cellsOf({ bookId: '1' }, { recordReadingTime: 60 }, null, 'zh').time, '1分'); A.equal(core.cellsOf({ bookId: '1' }, { recordReadingTime: 0 }, null, 'zh').time, undefined)
+  const w = makeWeread(1); w.noBig = true; const h = makeHost(w); await h.session(); A.ok(h.row(ID).cells.cover)
+})
 T('Space:没 Key 去连接,同步完换成书架;看不见时不抢标签', async () => {
   const w = makeWeread(2), h = makeHost(w); h.secrets.clear(); const p = h.boot(); await h.idle()
   let seen = false; const el = { isConnected: true, getClientRects: () => (seen ? [1] : []) }, off = h.view.mount(el, { surface: 'main' })
@@ -337,7 +341,7 @@ T('编辑器改写过转义后仍认得出;想法没有对应划线时带上原�
   const rewritten = `### 一\n\n${core.callout(it[1], 'zh').replace(/\\_x\\_/, '*x*').replace(/\\&amp;/, '&')}\n`; A.ok(core.presentKeys(rewritten).has(core.itemKey(it[1], '一', 'zh')))
 })
 T('manifest:域名、id、双语齐', () => {
-  const m = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8')); A.match(m.id, /^[a-z0-9][a-z0-9-]*$/); A.deepEqual(m.network, ['i.weread.qq.com']); const sp = JSON.parse(readFileSync(new URL('./spaces/weread/space.json', import.meta.url), 'utf8')); A.equal(sp.layout.main[0].type, `plugin:${m.id}:shelf`); A.equal(sp.version, m.version); A.ok(m.nameEn && m.descriptionEn && m.onboarding.en)
+  const m = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8')); A.match(m.id, /^[a-z0-9][a-z0-9-]*$/); A.deepEqual(m.network, ['i.weread.qq.com', 'cdn.weread.qq.com', 'res.weread.qq.com', 'wfqqreader-1252317822.image.myqcloud.com', 'weread-1258476243.file.myqcloud.com']); const sp = JSON.parse(readFileSync(new URL('./spaces/weread/space.json', import.meta.url), 'utf8')); A.equal(sp.layout.main[0].type, `plugin:${m.id}:shelf`); A.equal(sp.version, m.version); A.ok(m.nameEn && m.descriptionEn && m.onboarding.en)
   const X = new Function(`${SRC.slice(SRC.indexOf('const TEXT = {'), SRC.indexOf('const uiLang'))};return TEXT`)(); A.deepEqual(Object.keys(X.zh), Object.keys(X.en)); A.ok(!/console\.log|innerHTML/.test(SRC))
 })
 

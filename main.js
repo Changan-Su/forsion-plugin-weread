@@ -242,10 +242,12 @@ const core = (() => {
     const w = WORDS[lang]
     const out = { title: linesOf(book.title).join(' ') || String(book.bookId), author: linesOf(book.author ?? '').join(' ') || undefined, url: readerUrl(book.bookId) }
     if (isObj(progress) && Object.keys(progress).length) { // 没给进度就不碰这几列,不当成 0
+      // 真接口里 recordReadingTime 一直是 0(等于没给),秒数在 readingTime
+      const sec = num(progress.recordReadingTime) || num(progress.readingTime)
       const pct = num(progress.progress), finished = day(progress.finishTime)
       Object.assign(out, {
         status: finished || (pct ?? 0) >= 100 ? w.done : w.reading,
-        time: num(progress.recordReadingTime) === undefined ? undefined : readingTime(progress.recordReadingTime, lang) ?? null,
+        time: sec === undefined ? undefined : readingTime(sec, lang) ?? null,
         progress: pct === undefined ? undefined : Math.round(Math.min(100, Math.max(0, pct))),
         finished: num(progress.finishTime) === undefined ? undefined : finished ?? null,
       })
@@ -806,10 +808,11 @@ async function fetchCovers(plans, ledger, shelf, dir, lang, hosts, alive) {
     if (row && known && !known.fresh && !core.owns(known, 'cover', row.cells.cover)) continue // 用户清掉的封面
     let host = ''
     try {
-      const url = p.cover.replace('/s_', '/t7_')
-      host = new URL(url).hostname
+      const big = p.cover.replace('/s_', '/t7_')
+      host = new URL(big).hostname
       if (blocked.has(host)) continue
-      const res = await send(url, { timeoutMs: 20_000 }, alive)
+      let res = await send(big, { timeoutMs: 20_000 }, alive)
+      if (res.status !== 200 && big !== p.cover) res = await send(p.cover, { timeoutMs: 20_000 }, alive) // 没有大图就用列表里的小图
       const b = res.bytes
       const ext = b[0] === 0xff && b[1] === 0xd8 ? 'jpg' : b[0] === 0x89 && b[1] === 0x50 ? 'png' : b[0] === 0x52 && b[8] === 0x57 ? 'webp' : ''
       hosts[host] = { ...(hosts[host] || {}), [ext ? 'ok' : `HTTP ${res.status}`]: ((hosts[host] || {})[ext ? 'ok' : `HTTP ${res.status}`] || 0) + 1 }

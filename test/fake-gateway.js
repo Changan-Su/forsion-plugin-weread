@@ -4,7 +4,7 @@ function makeWeread(n = 2) {
   const POEMS = ['我欲乘风归去,又恐琼楼玉宇,高处不胜寒。', '人有悲欢离合,月有阴晴圆缺,此事古难全。', '竹杖芒鞋轻胜马,谁怕?一蓑烟雨任平生。', '回首向来萧瑟处,归去,也无风雨也无晴。', '小舟从此逝,江海寄余生。', '大江东去,浪淘尽,千古风流人物。']
   const w = { books: [], calls: [], offline: false, status: 200, errcode: {}, hook: null, coverError: '', nextId: 1, flying: 0, peak: 0 }
   w.addBook = (id, title, extra = {}) => {
-    const b = { bookId: id, title, author: '测试作者', cover: `https://cdn.example.com/weread/cover/${id}/s_${id}.jpg`, sort: 1700000000 + w.books.length, progress: 42, time: 16140, finish: 0, rating: 930, chapters: [{ chapterUid: 1, chapterIdx: 1, level: 1, title: '第一章' }, { chapterUid: 2, chapterIdx: 2, level: 1, title: '第二章' }, { chapterUid: 3, chapterIdx: 3, level: 1, title: '第三章' }], marks: [], reviews: [], ...extra }
+    const b = { bookId: id, title, author: '测试作者', cover: `https://cdn.example.com/weread/cover/${id}/s_${id}.jpg`, sort: 1700000000 + w.books.length, progress: 42, time: 16140, finish: undefined, rating: 930, chapters: [{ chapterUid: 1, chapterIdx: 1, level: 1, title: '第一章' }, { chapterUid: 2, chapterIdx: 2, level: 1, title: '第二章' }, { chapterUid: 3, chapterIdx: 3, level: 1, title: '第三章' }], marks: [], reviews: [], ...extra }
     w.books.push(b)
     return b
   }
@@ -21,7 +21,7 @@ function makeWeread(n = 2) {
     '/review/list/mine': (p) => { const r = page(w.book(p.bookid).reviews, p.synckey, p.count); return { hasMore: r.more, synckey: p.synckey + p.count, reviews: r.part } },
     '/book/chapterinfo': (p) => ({ chapters: w.book(p.bookId).chapters }),
     '/book/info': (p) => ({ newRating: w.book(p.bookId).rating, isbn: '' }),
-    '/book/getprogress': (p) => { const b = w.book(p.bookId); return { book: { progress: b.progress, recordReadingTime: b.time, finishTime: b.finish, updateTime: 1 } } },
+    '/book/getprogress': (p) => { const b = w.book(p.bookId); return { book: { progress: b.progress, recordReadingTime: 0, readingTime: b.time, finishTime: b.finish, updateTime: 1 } } },
   }
   w.book = (id) => w.books.find((b) => b.bookId === id)
   const reply = (status, bytes) => ({ status, headers: {}, bytes, url: '', text: () => new TextDecoder().decode(bytes), json() { return JSON.parse(this.text()) } })
@@ -34,7 +34,7 @@ function makeWeread(n = 2) {
   }
   w.answer = async (url, init = {}) => {
     if (w.offline) throw Object.assign(new Error('offline'), { code: 'net_failed' })
-    if (!url.startsWith('https://i.weread.qq.com/')) { if (w.coverError) throw Object.assign(new Error('x'), { code: w.coverError }); w.calls.push({ cover: url, auth: init.headers && init.headers.Authorization }); return reply(200, w.cover ? w.cover(url) : PNG) }
+    if (!url.startsWith('https://i.weread.qq.com/')) { if (w.coverError) throw Object.assign(new Error('x'), { code: w.coverError }); w.calls.push({ cover: url, auth: init.headers && init.headers.Authorization }); if (w.noBig && url.includes('/t7_')) return reply(404, new Uint8Array(0)); return reply(200, w.cover ? w.cover(url) : PNG) }
     const body = JSON.parse(init.body), name = body.api_name
     w.calls.push({ api: name, body, auth: init.headers.Authorization })
     if (w.hook) await w.hook(name, body)

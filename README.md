@@ -2,7 +2,7 @@
 
 把微信读书里有划线或想法的书同步成一份 Forsion 数据库「书架」。画廊里看封面、状态和进度，点开一本书，上面是留给你写的「我的笔记」，下面是按章节排好的划线和想法。
 
-> 接口资料来自开源项目 [weread2notion](https://github.com/malinkang/weread2notion) 的代码，六个接口用真的 API Key 调通过、字段对得上，但**还没有完整同步成功过一次**。
+> 接口资料来自开源项目 [weread2notion](https://github.com/malinkang/weread2notion) 的代码，2026-12-23 用真的 API Key 完整同步过一次（75 本），字段以真实返回为准。
 
 ## 怎么用
 
@@ -31,7 +31,7 @@
 | API Key | 系统的加密存储。不进智库、清单、日志 |
 | 诊断记录 `diagnostics.json` | 插件数据文件夹。只有接口返回的字段名和类型、封面在哪些域名、出错的接口名和代号，没有书名和划线 |
 
-插件只访问 `i.weread.qq.com`。**封面现在取不到**：封面图在别的域名上，要等用真 Key 跑过、从诊断记录里看到域名，再写进 `manifest.json` 的 `network`。书照常同步，补上域名后下次同步会补封面。
+插件访问 `i.weread.qq.com`（接口），以及放封面图的 `cdn.weread.qq.com`、`res.weread.qq.com`、`wfqqreader-1252317822.image.myqcloud.com`、`weread-1258476243.file.myqcloud.com`。封面在别的域名上的书没有封面，域名会记进诊断记录；写进 `manifest.json` 的 `network` 后，下次同步会补上。
 
 两台电脑用同一份智库时，清单各记各的：在一台上删掉、另一台还没同步过的划线，另一台会加回来。第二台电脑第一次同步会先问要不要接上现有的书架。
 
