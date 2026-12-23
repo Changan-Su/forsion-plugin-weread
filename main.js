@@ -398,8 +398,23 @@ const core = (() => {
 
   // ── 网关 ────────────────────────────────────────────────────────────────
   const AUTH_CODES = new Set([-2010, -2012, -2013, 401, 403])
-  /** request = ctx.net.request。网络错误、429 和 5xx 重试两次,其他错误直接抛出。 */
-  function gateway(request, key, { sleep, onShape, alive }) {
+  /** 同一时刻最多放 max 个请求出去,其余排队。宿主每个插件最多 8 个在飞,多出来的当场以 net_failed 拒绝。 */
+  function throttle(request, max) {
+    const queue = []
+    let flying = 0
+    const next = () => { flying--; const go = queue.shift(); if (go) go() }
+    return async (url, init, alive) => {
+      if (flying >= max) await new Promise((r) => queue.push(r))
+      flying++
+      try { if (alive) alive(); return await request(url, init) } finally { next() }
+    }
+  }
+  /** 从宿主的报错里只取原因,不带网址等内容。 */
+  const netReason = (e) => { const m = String((e && e.message) || ''); return /concurrent/.test(m) ? 'too_many' : (/\b(ERR_[A-Z_]+|E[A-Z]{4,}|HTTP2?_[A-Z_]+)\b/.exec(m) || [])[1] || '' }
+
+  const RETRY = [2000, 5000, 15_000]
+  /** request(url, init, alive) = 经 throttle 的 ctx.net.request。网络错误、429 和 5xx 隔 2、5、15 秒各重试一次,其他错误直接抛出。 */
+  function gateway(request, key, { sleep, onShape, onFail, alive, retries = RETRY.length }) {
     return async function call(api, params = {}) {
       for (let tryNo = 0; ; tryNo++) {
         alive()
@@ -409,7 +424,7 @@ const core = (() => {
             method: 'POST', timeoutMs: 30_000,
             headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ api_name: api, skill_version: SKILL_VERSION, ...params }),
-          })
+          }, alive)
           if (res.status === 401 || res.status === 403) throw fail('auth')
           if (res.status === 429 || res.status >= 500) throw Object.assign(fail('busy', `HTTP ${res.status}`), { again: true })
           if (res.status !== 200) throw fail('api', `${api} HTTP ${res.status}`)
@@ -422,10 +437,15 @@ const core = (() => {
           if (code !== 0) throw fail('api', `${api} ${code}`)
           return data
         } catch (e) {
-          err = e && e.code && !String(e.code).startsWith('net_') ? e : Object.assign(fail(e && (e.code === 'net_failed' || e.code === 'net_timeout') ? 'offline' : 'net', String((e && e.code) || '')), { again: true })
+          if (e && e.code && !String(e.code).startsWith('net_')) err = e
+          else {
+            const why = netReason(e), code = String((e && e.code) || '')
+            err = Object.assign(fail(why !== 'too_many' && (code === 'net_failed' || code === 'net_timeout') ? 'offline' : 'net', why || code), { again: true })
+          }
+          if (onFail && err.code !== 'stopped') onFail(api, err)
         }
-        if (!err.again || tryNo >= 2) throw err
-        await sleep(tryNo ? 5000 : 2000)
+        if (!err.again || tryNo >= retries) throw err
+        await sleep(RETRY[tryNo])
       }
     }
   }
@@ -481,7 +501,7 @@ const core = (() => {
     return { items: toItems(Array.isArray(marks.updated) ? marks.updated : [], reviews.list), chapters: chapterMap(ch), whole: Array.isArray(marks.updated) && reviews.whole }
   }
 
-  return { WORDS, COL_TYPES, REVIEW, NONE, md5, readerUrl, norm, escapeLine, callout, scan, presentKeys, itemKey, split, baseOf, insertItems, chapterMap, toItems, cellsOf, rating, readingTime, day, rowId, same, owns, intend, emptyBody, applyItems, placeChapters, newRow, newShelf, applyPlans, confirm, emptyLedger, freshBook, parseLedger, parseShelf, isShelf, shelfLang, shapeOf, gateway, fetchNotebooks, fetchNotes, fail, num, isObj }
+  return { WORDS, COL_TYPES, REVIEW, NONE, md5, readerUrl, norm, escapeLine, callout, scan, presentKeys, itemKey, split, baseOf, insertItems, chapterMap, toItems, cellsOf, rating, readingTime, day, rowId, same, owns, intend, emptyBody, applyItems, placeChapters, newRow, newShelf, applyPlans, confirm, emptyLedger, freshBook, parseLedger, parseShelf, isShelf, shelfLang, shapeOf, throttle, gateway, fetchNotebooks, fetchNotes, fail, num, isObj }
 })()
 /* @@HOST */
 
@@ -498,8 +518,9 @@ const TEXT = {
     missT: '找不到书架', missFound: '「{was}」不在了，在「{now}」找到了同一份。', missNone: '「{was}」不在了，可能被挪走、改名或删掉了。放回原处再同步，或者重新建一份。',
     useFound: '用找到的这份', recreate: '重新建一份', recreateQ: '重新建一份书架?', recreateM: '会从微信读书重新取全部划线。你在旧书页里写的字不会带过来。',
     adoptT: '发现一份已有的书架', adoptD: '「{now}」是这个插件建的，但这台电脑上没有它的同步记录。接上以后只追加新的划线，现在缺的当作你删掉的，不补。', adopt: '接上这份',
+    startT: '还没有连接微信读书', startD: '填一次 API Key，有划线或想法的书就会变成一份书架。', startBtn: '去连接', noVault: '智库还没打开', firstD: '第一次同步会把所有带划线或想法的书取回来。', openIt: '打开书架',
     ask: '微信读书书架需要你确认一下', goto: '去看看', failT: '微信读书没有同步成功',
-    'e.no_key': '还没有连接。先填 API Key。', 'e.auth': '微信读书不认这把 API Key，可能过期或填错了。请换一把。', 'e.offline': '连不上微信读书，检查一下网络。', 'e.net': '请求没有发出去（{d}）。', 'e.busy': '微信读书现在忙，晚点会再试（{d}）。',
+    'e.no_key': '还没有连接。先填 API Key。', 'e.auth': '微信读书不认这把 API Key，可能过期或填错了。请换一把。', 'e.offline': '连不上微信读书，检查一下网络（{d}）。', 'e.net': '请求没有发出去（{d}）。', 'e.busy': '微信读书现在忙，晚点会再试（{d}）。',
     'e.api': '微信读书返回了错误（{d}）。', 'e.reply': '微信读书返回的内容认不出来（{d}），接口可能改了。', 'e.secret': '系统的加密存储现在读不了，Key 还在。解锁钥匙串后再试。', 'e.secret_save': '系统的加密存储现在用不了，Key 没有保存。',
     'e.ledger': '同步记录读不出来。为了不重复添加，这次没有写任何东西。', 'e.corrupt': '书架文件读不出来，这次没有写任何东西。', 'e.conflict': '书架正在被别处修改，这次没有写进去，下次再试。', 'e.write': '书架没有写进去（{d}）。',
     'e.exists': '「{d}」已经有一个同名文件，没有覆盖它。把它改名后再同步。', 'e.vault': '智库还没打开。先打开一篇笔记，再点同步。', 'e.unsupported': '这里只能看书架，同步要在桌面版 Forsion 的本机智库里做。', 'e.partial': '有 {d} 本书这次没有同步成功，下次再试。', 'e.other': '出了点问题（{d}）。',
@@ -516,8 +537,9 @@ const TEXT = {
     missT: 'Bookshelf not found', missFound: '"{was}" is gone. The same bookshelf is at "{now}".', missNone: '"{was}" is gone. It may have been moved, renamed or deleted. Put it back and sync again, or create a new one.',
     useFound: 'Use the one found', recreate: 'Create a new one', recreateQ: 'Create a new bookshelf?', recreateM: 'All highlights are fetched from WeRead again. What you wrote in the old book pages is not carried over.',
     adoptT: 'Found an existing bookshelf', adoptD: '"{now}" was made by this plugin, but this computer has no sync record for it. Once connected, only new highlights are added. Ones missing now count as deleted by you.', adopt: 'Use this one',
+    startT: 'WeRead is not connected yet', startD: 'Add your API key once, and the books you highlighted or commented on become a bookshelf.', startBtn: 'Connect', noVault: 'No vault is open', firstD: 'The first sync fetches every book with highlights or thoughts.', openIt: 'Open bookshelf',
     ask: 'Your WeRead bookshelf needs a decision', goto: 'Open settings', failT: 'WeRead did not sync',
-    'e.no_key': 'Not connected yet. Add your API key first.', 'e.auth': 'WeRead rejected this API key. It may be expired or mistyped. Use a new one.', 'e.offline': 'Can\'t reach WeRead. Check your network.', 'e.net': 'The request was not sent ({d}).', 'e.busy': 'WeRead is busy. Forsion will try again later ({d}).',
+    'e.no_key': 'Not connected yet. Add your API key first.', 'e.auth': 'WeRead rejected this API key. It may be expired or mistyped. Use a new one.', 'e.offline': 'Can\'t reach WeRead. Check your network ({d}).', 'e.net': 'The request was not sent ({d}).', 'e.busy': 'WeRead is busy. Forsion will try again later ({d}).',
     'e.api': 'WeRead returned an error ({d}).', 'e.reply': 'WeRead sent something this plugin can\'t read ({d}). The API may have changed.', 'e.secret': 'Encrypted storage can\'t be read right now. Your key is still there. Unlock the keychain and try again.', 'e.secret_save': 'Encrypted storage is not available, so the key was not saved.',
     'e.ledger': 'The sync record can\'t be read. Nothing was written, to avoid adding everything twice.', 'e.corrupt': 'The bookshelf file can\'t be read. Nothing was written.', 'e.conflict': 'Something else keeps changing the bookshelf. Nothing was written. Forsion will try again.', 'e.write': 'The bookshelf was not saved ({d}).',
     'e.exists': 'There is already a file at "{d}". It was not overwritten. Rename it, then sync again.', 'e.vault': 'No vault is open. Open a note first, then sync.', 'e.unsupported': 'You can only view the bookshelf here. Syncing needs Forsion on a computer with a local vault.', 'e.partial': '{d} books did not sync this time. Forsion will try again.', 'e.other': 'Something went wrong ({d}).',
@@ -536,6 +558,8 @@ const LS = { status: 'plugin.weread.status', ask: 'plugin.weread.ask', ack: 'plu
 
 const off = new AbortController()
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+// 接口和封面共用一道闸。窗口之间不共用,所以留出余量:设置窗口验 Key 时主窗口可能正在同步
+const send = core.throttle((u, i) => ctx.net.request(u, i), 4)
 const readLs = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null') } catch { return null } }
 const writeLs = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)) } catch { /* 只影响提示 */ } }
 const root = () => ctx.app.vaultRoot?.() || null
@@ -645,12 +669,13 @@ async function sync(mode, arg) {
     delete ledger.creating
   }
 
-  // 取数。shapes 只记字段名和类型,不记内容
-  const shapes = {}, hosts = {}
-  const call = core.gateway((u, i) => ctx.net.request(u, i), key, { sleep: wait, alive, onShape: (api, data) => { shapes[api] ??= core.shapeOf(data) } })
+  // 取数。shapes 只记字段名和类型,errors 只记接口名、代号和次数,都不记内容
+  const shapes = {}, hosts = {}, errors = {}
+  const call = core.gateway(send, key, { sleep: wait, alive, onShape: (api, data) => { shapes[api] ??= core.shapeOf(data) }, onFail: (api, e) => { const k = `${api} ${e.code} ${e.detail}`; errors[k] = (errors[k] || 0) + 1 } })
   const failed = []
   try {
     const all = await core.fetchNotebooks(call)
+    for (const b of all) { try { const u = new URL(b.cover); (hosts[u.hostname] ??= {}).books = (hosts[u.hostname].books || 0) + 1 } catch { /* 没有封面 */ } }
     const whole = mode !== 'auto' || !ledger
     const rows = new Set((shelf ? shelf.rows : []).map((r) => r.id))
     const gone = (b) => ledger && ledger.books[b.bookId] && !ledger.books[b.bookId].fresh && !rows.has(core.rowId(b.bookId))
@@ -744,7 +769,7 @@ async function sync(mode, arg) {
     if (failed.length) throw core.fail('partial', String(failed.length))
     return { added: total }
   } finally {
-    ctx.storage.write('diagnostics.json', JSON.stringify({ at: new Date(Date.now()).toISOString(), shapes, covers: hosts }, null, 2)).catch(() => {})
+    ctx.storage.write('diagnostics.json', JSON.stringify({ at: new Date(Date.now()).toISOString(), shapes, covers: hosts, errors }, null, 2)).catch(() => {})
   }
 }
 
@@ -784,7 +809,7 @@ async function fetchCovers(plans, ledger, shelf, dir, lang, hosts, alive) {
       const url = p.cover.replace('/s_', '/t7_')
       host = new URL(url).hostname
       if (blocked.has(host)) continue
-      const res = await ctx.net.request(url, { timeoutMs: 20_000 })
+      const res = await send(url, { timeoutMs: 20_000 }, alive)
       const b = res.bytes
       const ext = b[0] === 0xff && b[1] === 0xd8 ? 'jpg' : b[0] === 0x89 && b[1] === 0x50 ? 'png' : b[0] === 0x52 && b[8] === 0x57 ? 'webp' : ''
       hosts[host] = { ...(hosts[host] || {}), [ext ? 'ok' : `HTTP ${res.status}`]: ((hosts[host] || {})[ext ? 'ok' : `HTTP ${res.status}`] || 0) + 1 }
@@ -858,17 +883,64 @@ async function openShelf() {
   } catch (e) { ctx.notify?.(errText(e && e.code ? e : { code: 'vault' }), { level: 'warning', key: 'weread' }) }
 }
 
+/** 状态那一行字。设置页和 Space 共用。 */
+function statusLine(s) {
+  const at = s.at && new Date(s.at).toLocaleString(uiLang() === 'zh' ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  if (s.phase === 'running') return s.text === 'reading' ? t('reading', s) : t('running')
+  if (s.phase === 'waiting') return t('waiting')
+  if (s.phase === 'error') return errText(s)
+  if (s.note) return t(s.note, s)
+  return at ? t(s.added ? 'lastAdded' : 'last', { at, n: s.added }) : t('never')
+}
+
+// ── Space ─────────────────────────────────────────────────────────────────
+/** 书架在就把这个标签就地换成它(宿主的多维表);不在就说明缺什么。 */
+function mountShelf(el, view) {
+  const main = !view || view.surface === undefined || view.surface === 'main'
+  let gone = false, turn = 0, shown = '', empty = null, jumped = false
+  const show = (title, line, label, run) => {
+    const key = JSON.stringify([title, line, label])
+    if (key === shown) return
+    shown = key
+    empty?.dispose()
+    empty = ctx.ui.mountEmptyState(el, { icon: 'book-open', title, line, ...(label ? { action: { label, run } } : {}) })
+  }
+  const settings = () => ctx.app.openSettings('plugin-settings')
+  const draw = async () => {
+    const my = ++turn
+    if (!supported() && root()) return show(t('title'), t('e.unsupported'))
+    if (!root()) return show(t('noVault'), t('e.vault'))
+    const s = status()
+    let ledger = null, there = false, saved = false
+    // 读不到就按没有显示,这里只看不写
+    try { ledger = core.parseLedger(await ctx.storage.vault().readText(LEDGER)) } catch { /* 同步时会报 */ }
+    try { there = !!ledger && !ledger.creating && (await ctx.app.readFile(ledger.dbPath)) !== null } catch { /* 同上 */ }
+    try { saved = await ctx.secrets.has(KEY) } catch { saved = true }
+    if (gone || my !== turn) return
+    if (there) {
+      show(t('title'), statusLine(s), t('openIt'), () => ctx.app.openFile(ledger.dbPath))
+      // 只在这个标签正显示着时换,免得把别的标签顶掉;换过一次又回到这里就留着按钮
+      if (main && !jumped && el.isConnected && el.getClientRects().length) { jumped = true; ctx.app.openFile(ledger.dbPath) }
+      return
+    }
+    if (s.phase === 'ask') return show(t('ask'), '', t('goto'), settings)
+    if (s.phase === 'running' || s.phase === 'waiting') return show(t('running'), s.text === 'reading' ? statusLine(s) : '')
+    if (!saved) return show(t('startT'), t('startD'), t('startBtn'), settings)
+    if (s.phase === 'error' && s.code !== 'no_key') return show(t('failT'), errText(s), t(s.code === 'auth' ? 'goto' : 'syncBtn'), s.code === 'auth' ? settings : () => ask('manual'))
+    if (ledger && !ledger.creating) return show(t('missT'), t('missNone', { was: ledger.dbPath }), t('syncBtn'), () => ask('manual'))
+    show(t('never'), s.note === 'empty' ? t('empty') : t('firstD'), t('syncBtn'), () => ask('manual'))
+  }
+  pages.add(draw)
+  draw()
+  const seen = typeof IntersectionObserver === 'function' ? new IntersectionObserver((x) => { if (x.some((e) => e.isIntersecting)) draw() }) : null
+  seen?.observe(el)
+  const offLocale = ctx.subscribeLocale?.(draw)
+  return () => { gone = true; pages.delete(draw); seen?.disconnect(); offLocale?.(); empty?.dispose() }
+}
+
 // ── 设置页 ────────────────────────────────────────────────────────────────
 function mountSettings(page) {
   let saved = null, keyMsg = '', gone = false
-  const when = (at) => new Date(at).toLocaleString(uiLang() === 'zh' ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-  const line = (s) => {
-    if (s.phase === 'running') return s.text === 'reading' ? t('reading', s) : t('running')
-    if (s.phase === 'waiting') return t('waiting')
-    if (s.phase === 'error') return errText(s)
-    if (s.note) return t(s.note, s)
-    return s.at ? t(s.added ? 'lastAdded' : 'last', { at: when(s.at), n: s.added }) : t('never')
-  }
   const draw = () => {
     if (gone) return
     if (!supported() && !(ctx.net && ctx.secrets)) { page.update({ state: { kind: 'empty', title: t('title'), desc: t('e.unsupported') } }); return }
@@ -891,7 +963,7 @@ function mountSettings(page) {
     }
     groups.push({
       id: 'sync', title: t('sync'), desc: t('auto'), items: [
-        { type: 'button', id: 'sync', title: t('syncRow'), desc: s.phase === 'ask' ? t('ask') : line(s), buttons: [{ label: t('syncBtn'), disabled: busy || !saved, onClick: () => ask('manual') }] },
+        { type: 'button', id: 'sync', title: t('syncRow'), desc: s.phase === 'ask' ? t('ask') : statusLine(s), buttons: [{ label: t('syncBtn'), disabled: busy || !saved, onClick: () => ask('manual') }] },
         { type: 'button', id: 'open', title: t('openRow'), buttons: [{ label: t('openBtn'), onClick: () => ask('open') }] },
       ],
     })
@@ -902,16 +974,16 @@ function mountSettings(page) {
     if (!key) return
     keyMsg = t('checking'); draw()
     try {
-      const call = core.gateway((u, i) => ctx.net.request(u, i), key, { sleep: wait, onShape() {}, alive() { if (off.signal.aborted) throw core.fail('stopped') } })
+      const call = core.gateway(send, key, { sleep: wait, retries: 1, onShape() {}, alive() { if (off.signal.aborted) throw core.fail('stopped') } })
       await call('/user/notebooks', { count: 1 })
       writeLs(LS.cut, null)
       try { await ctx.secrets.set(KEY, key) } catch { throw core.fail('secret_save') }
-      saved = true; keyMsg = t('connected'); draw()
+      saved = true; keyMsg = t('connected'); redraw()
       ask('manual')
     } catch (e) { keyMsg = errText(e && e.code ? e : { code: 'other', detail: '' }); draw() }
   }
   async function disconnect() {
-    try { await ctx.secrets.delete(KEY); writeLs(LS.cut, Date.now()); saved = false; keyMsg = '' } catch { keyMsg = t('e.secret') }
+    try { await ctx.secrets.delete(KEY); writeLs(LS.cut, Date.now()); saved = false; keyMsg = ''; redraw() } catch { keyMsg = t('e.secret') }
     draw()
   }
   pages.add(draw)
@@ -925,6 +997,7 @@ function mountSettings(page) {
 
 // ── 装上 ──────────────────────────────────────────────────────────────────
 ctx.registerSettingsPage?.({ title: () => t('title'), keywords: 'weread wechat reading 微信读书 划线 书架 highlights', mount: mountSettings })
+if (ctx.registerView && ctx.ui?.mountEmptyState) ctx.registerView({ id: 'shelf', title: t('title'), icon: 'book-open', mount: mountShelf, singleton: true })
 ctx.registerCommand({ id: 'weread.sync', title: () => t('cmdSync'), run: () => ask('manual') })
 ctx.registerCommand({ id: 'weread.open', title: () => t('cmdOpen'), run: () => ask('open') })
 
@@ -938,6 +1011,7 @@ function tick() {
   const since = last && last.vault === vaultTag() ? Date.now() - last.at : Infinity
   const first = opened !== root()
   opened = root()
+  if (first) redraw()
   // 新开一个小窗口也会走到这里,刚同步过就不再来
   if (first ? since > 2 * TICK : since >= PERIOD) run('auto')
 }

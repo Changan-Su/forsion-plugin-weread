@@ -55,12 +55,13 @@ export function makeHost(w, o = {}) {
     doc.activeElement = null
     const ctx = {
       getLocale: () => h.locale, subscribeLocale: () => () => {}, notify: (m, x) => h.notes.push({ m, ...x }), commands: {},
-      registerCommand: (c) => { ctx.commands[c.id] = c }, registerSettingsPage: (p) => { h.page = p },
+      registerCommand: (c) => { ctx.commands[c.id] = c }, registerSettingsPage: (p) => { h.page = p }, registerView: (v) => { h.view = v },
+      ui: { mountEmptyState: (el, o) => { el.empty = o; return { dispose() { el.empty = null } } } },
       net: { request: (...a) => { live(); return w.request(...a) } },
       secrets: { get: async (k) => { if (h.locked) throw Object.assign(new Error('x'), { code: 'secrets_locked' }); return h.secrets.get(k) ?? null }, set: async (k, v) => void h.secrets.set(k, v), delete: async (k) => void h.secrets.delete(k), has: async (k) => h.secrets.has(k) },
       storage: { ...layer(h.appData), vault: () => (h.root ? layer(h.data) : null) },
       app: {
-        vaultRoot: () => h.root, vaultKind: 'local', workFolder: () => 'Plugins/weread', openFile: (p) => h.opened.push(p), openSettings() {},
+        vaultRoot: () => h.root, vaultKind: 'local', workFolder: () => 'Plugins/weread', openFile: (p) => h.opened.push(p), openSettings: (x) => h.opened.push(`settings:${x}`),
         listFiles: async () => [...h.vault.keys()], readFile: async (p) => (h.vault.has(p) ? h.vault.get(p) : null),
         readBytes: async (p) => h.vault.get(p) ?? null,
         writeBytes: async (p, b) => { live(); h.vault.set(p, b) },

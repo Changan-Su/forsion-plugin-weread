@@ -45,6 +45,21 @@ T('翻页:150 本书、一本 230 条想法都取全', async () => {
   const h = makeHost(w); await h.session()
   A.equal(h.db().rows.length, 150); A.equal(count(h.row(ID).body, '[!note|'), 231)
   A.equal(w.calls.filter((c) => c.api === '/user/notebooks').length, 2)
+  A.ok(w.peak <= 4, `同时在飞 ${w.peak} 个,宿主到 8 个就拒绝`)
+})
+T('偶尔有请求没发出去:重试后照样建出完整书架,诊断里只记代号', async () => {
+  const w = makeWeread(12); let n = 0; w.hook = () => { if (++n % 7 === 0) throw Object.assign(new Error('net::ERR_CONNECTION_RESET https://secret.example'), { code: 'net_failed' }) }
+  const h = makeHost(w); A.equal((await h.session()).phase, 'ok'); A.equal(h.db().rows.length, 12)
+  const d = h.appData.get('diagnostics.json'); A.ok(d.includes('offline ERR_CONNECTION_RESET')); A.ok(!d.includes('secret.example'))
+})
+T('Space:没 Key 去连接,同步完换成书架;看不见时不抢标签', async () => {
+  const w = makeWeread(2), h = makeHost(w); h.secrets.clear(); const p = h.boot(); await h.idle()
+  let seen = false; const el = { isConnected: true, getClientRects: () => (seen ? [1] : []) }, off = h.view.mount(el, { surface: 'main' })
+  await sleep(10); A.equal(el.empty.title, '还没有连接微信读书'); el.empty.action.run(); A.deepEqual(h.opened, ['settings:plugin-settings'])
+  h.secrets.set('api-key', 'SECRET-KEY-123'); p.ctx.commands['weread.sync'].run(); await sleep(8); await h.idle(); await sleep(10)
+  A.equal(el.empty.action.label, '打开书架'); A.equal(h.opened.length, 1, '看不见时不跳'); off()
+  seen = true; const off2 = h.view.mount(el, { surface: 'main' }); await sleep(10); A.deepEqual(h.opened.slice(1), [h.shelf]); off2()
+  h.vault.delete(h.shelf); const off3 = h.view.mount(el, { surface: 'main' }); await sleep(10); A.equal(el.empty.title, '找不到书架'); A.equal(h.opened.length, 2); off3(); p.stop()
 })
 T('重复同步:不产生重复行,文件一个字节不变', async () => {
   const { h } = await synced(3)
@@ -322,7 +337,7 @@ T('编辑器改写过转义后仍认得出;想法没有对应划线时带上原�
   const rewritten = `### 一\n\n${core.callout(it[1], 'zh').replace(/\\_x\\_/, '*x*').replace(/\\&amp;/, '&')}\n`; A.ok(core.presentKeys(rewritten).has(core.itemKey(it[1], '一', 'zh')))
 })
 T('manifest:域名、id、双语齐', () => {
-  const m = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8')); A.match(m.id, /^[a-z0-9][a-z0-9-]*$/); A.deepEqual(m.network, ['i.weread.qq.com']); A.ok(m.nameEn && m.descriptionEn && m.onboarding.en)
+  const m = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8')); A.match(m.id, /^[a-z0-9][a-z0-9-]*$/); A.deepEqual(m.network, ['i.weread.qq.com']); const sp = JSON.parse(readFileSync(new URL('./spaces/weread/space.json', import.meta.url), 'utf8')); A.equal(sp.layout.main[0].type, `plugin:${m.id}:shelf`); A.equal(sp.version, m.version); A.ok(m.nameEn && m.descriptionEn && m.onboarding.en)
   const X = new Function(`${SRC.slice(SRC.indexOf('const TEXT = {'), SRC.indexOf('const uiLang'))};return TEXT`)(); A.deepEqual(Object.keys(X.zh), Object.keys(X.en)); A.ok(!/console\.log|innerHTML/.test(SRC))
 })
 

@@ -2,7 +2,7 @@
 // 单测和真界面台架共用。没有 import / export,台架把它原样拼进插件代码里。
 function makeWeread(n = 2) {
   const POEMS = ['我欲乘风归去,又恐琼楼玉宇,高处不胜寒。', '人有悲欢离合,月有阴晴圆缺,此事古难全。', '竹杖芒鞋轻胜马,谁怕?一蓑烟雨任平生。', '回首向来萧瑟处,归去,也无风雨也无晴。', '小舟从此逝,江海寄余生。', '大江东去,浪淘尽,千古风流人物。']
-  const w = { books: [], calls: [], offline: false, status: 200, errcode: {}, hook: null, coverError: '', nextId: 1 }
+  const w = { books: [], calls: [], offline: false, status: 200, errcode: {}, hook: null, coverError: '', nextId: 1, flying: 0, peak: 0 }
   w.addBook = (id, title, extra = {}) => {
     const b = { bookId: id, title, author: '测试作者', cover: `https://cdn.example.com/weread/cover/${id}/s_${id}.jpg`, sort: 1700000000 + w.books.length, progress: 42, time: 16140, finish: 0, rating: 930, chapters: [{ chapterUid: 1, chapterIdx: 1, level: 1, title: '第一章' }, { chapterUid: 2, chapterIdx: 2, level: 1, title: '第二章' }, { chapterUid: 3, chapterIdx: 3, level: 1, title: '第三章' }], marks: [], reviews: [], ...extra }
     w.books.push(b)
@@ -26,7 +26,13 @@ function makeWeread(n = 2) {
   w.book = (id) => w.books.find((b) => b.bookId === id)
   const reply = (status, bytes) => ({ status, headers: {}, bytes, url: '', text: () => new TextDecoder().decode(bytes), json() { return JSON.parse(this.text()) } })
   const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAFElEQVR4nGNkaGBgYGBgYmBgYIBRAAWCAJGBqGoQAAAAAElFTkSuQmCC'), (c) => c.charCodeAt(0))
-  w.request = async (url, init = {}) => {
+  // 真宿主每个插件最多 8 个请求同时在飞,多出来的当场拒绝,错误码和断网一样
+  w.request = async (url, init) => {
+    if (w.flying >= 8) throw Object.assign(new Error('too many concurrent requests (at most 8 per plugin)'), { code: 'net_failed' })
+    w.peak = Math.max(w.peak, ++w.flying)
+    try { await new Promise((r) => setTimeout(r, 1)); return await w.answer(url, init) } finally { w.flying-- }
+  }
+  w.answer = async (url, init = {}) => {
     if (w.offline) throw Object.assign(new Error('offline'), { code: 'net_failed' })
     if (!url.startsWith('https://i.weread.qq.com/')) { if (w.coverError) throw Object.assign(new Error('x'), { code: w.coverError }); w.calls.push({ cover: url, auth: init.headers && init.headers.Authorization }); return reply(200, w.cover ? w.cover(url) : PNG) }
     const body = JSON.parse(init.body), name = body.api_name

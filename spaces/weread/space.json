@@ -1,0 +1,9 @@
+{
+  "id": "weread",
+  "name": { "zh": "微信读书", "en": "WeRead" },
+  "icon": "book-open",
+  "iconFile": "icon.png",
+  "version": "0.1.0",
+  "layout": { "main": [{ "type": "plugin:weread:shelf" }], "left": [], "right": [] },
+  "requires": { "views": ["plugin:weread:shelf", "amadeus-db"] }
+}

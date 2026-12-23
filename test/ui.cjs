@@ -31,6 +31,7 @@ const seed = (x) => {
   const d = path.join(home, 'plugins/weread'); fs.mkdirSync(d, { recursive: true })
   fs.copyFileSync(path.join(REPO, 'manifest.json'), path.join(d, 'manifest.json'))
   for (const f of ['icon.png', 'icon.svg']) if (fs.existsSync(path.join(REPO, f))) fs.copyFileSync(path.join(REPO, f), path.join(d, f))
+  fs.cpSync(path.join(REPO, 'spaces'), path.join(d, 'spaces'), { recursive: true })
   fs.writeFileSync(path.join(d, 'main.js'), PRELUDE + fs.readFileSync(path.join(REPO, 'main.js'), 'utf8'))
 }
 const file = () => path.join(vault, 'Plugins/weread/书架.db')
@@ -52,10 +53,12 @@ const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) {
     await sp.waitForSelector('input[type="password"]'); return sp
   }
   const openBook = async (name) => { await win.locator('.amx-db-card', { hasText: name }).first().click(); await win.waitForSelector('.amx-db-peek-body [contenteditable="true"]'); await s.sleep(900) }
+  const goSpace = (name) => win.locator(`button[aria-label="${name}"]`).first().click()
   const closeBook = () => win.locator('.amx-db-peek button').first().click()
   try {
     await until(() => st().then((x) => x.code), 8000) // 智库恢复后才会自动同步一次
     check('没填 Key 时不建书架、不弹提示', !fs.existsSync(file()) && (await st()).code === 'no_key', JSON.stringify(await st()))
+    if (!SIZE) { await goSpace('微信读书'); check('Space 没连接时说明缺什么', await until(() => win.getByText('还没有连接微信读书').count(), 8000)); await s.sleep(700); await s.shot('space-empty'); await win.getByRole('button', { name: '去连接' }).click() }
     let sp = await settings()
     console.log('NOTE  设置窗口里有没有智库', await sp.evaluate(() => !!window.__weread.real.app.vaultRoot()), '锁互通', await sp.evaluate(async () => !!navigator.locks))
     await sp.screenshot({ path: path.join(REPO, '.raw/settings-empty.png') })
@@ -70,6 +73,7 @@ const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) {
     if (SIZE) { await sp.screenshot({ path: path.join(REPO, '.raw/settings-done.png') }); await sp.close() }
     const bytes = fs.statSync(file()).size, marks = JSON.parse(fs.readFileSync(file(), 'utf8')).rows.reduce((n, r) => n + r.body.split('[!').length - 1, 0)
     console.log(`NOTE  书架 ${(bytes / 1024).toFixed(0)} KB,${BOOKS} 本 ${marks} 条,平均每条 ${(bytes / marks).toFixed(0)} 字节`)
+    if (!SIZE) { check('同步完 Space 自己换成书架', await until(() => win.locator('.amx-db-gallery img').count(), 10000)); await s.sleep(900); await s.shot('space-shelf'); await s.ev(() => window.__weread.real.app.vaultRoot()) }
     const t1 = Date.now()
     await s.ev(() => window.__weread.commands['weread.open'].run()); await win.waitForSelector('.amx-db-gallery img', { timeout: 20000 })
     console.log(`NOTE  打开书架到看见封面 ${Date.now() - t1}ms(含 700ms 的窗口应答等待)`)
