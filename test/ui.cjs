@@ -54,6 +54,7 @@ const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) {
   const openBook = async (name) => { await win.locator('.amx-db-card', { hasText: name }).first().click(); await win.waitForSelector('.amx-db-peek-body [contenteditable="true"]'); await s.sleep(900) }
   const closeBook = () => win.locator('.amx-db-peek button').first().click()
   try {
+    await until(() => st().then((x) => x.code), 8000) // 智库恢复后才会自动同步一次
     check('没填 Key 时不建书架、不弹提示', !fs.existsSync(file()) && (await st()).code === 'no_key', JSON.stringify(await st()))
     let sp = await settings()
     console.log('NOTE  设置窗口里有没有智库', await sp.evaluate(() => !!window.__weread.real.app.vaultRoot()), '锁互通', await sp.evaluate(async () => !!navigator.locks))
