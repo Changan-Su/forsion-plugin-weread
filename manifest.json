@@ -2,7 +2,7 @@
   "id": "weread",
   "name": "微信读书",
   "nameEn": "WeRead",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "apiVersion": 1,
   "minAppVersion": "2.14.3",
   "isDesktopOnly": true,
