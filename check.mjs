@@ -367,35 +367,40 @@ T('查询:改了名的书架也找得到;列书能按状态、进度、时长、
   A.deepEqual(await names('--status', 'finished', '--sort', 'finished'), ['测试书 1', '测试书 3']); A.deepEqual(await names('--status', '在读'), ['测试书 2']); A.deepEqual(await names('--min-progress', '10', '--max-progress', '90'), ['测试书 2'])
   const late = await ask('books', ...v, '--finished-since=2024-09-01'); A.deepEqual(late.results.map((b) => b.title), ['测试书 1']); A.deepEqual(late.leftOutBecauseUnknown, { finishedOn: 2 })
   const long = await ask('books', ...v, '--min-minutes', '60'); A.equal(long.total, 1); A.deepEqual(long.leftOutBecauseUnknown, { readingMinutes: 1 })
+  A.deepEqual((await ask('books', ...v, '--min-minutes', '1', '--finished-since', '2020-01-01')).leftOutBecauseUnknown, { readingMinutes: 1, finishedOn: 2 })
+  for (const a of [['--status', 'finised'], ['--min-progress', '1000']]) A.equal((await ask('books', ...v, ...a)).error, 'BAD_ARGUMENTS')
 }))
 T('查询:划线、想法、自己写的分得开,特殊字符还原,原文单列', () => onDisk((w) => {
   w.mark(w.books[0], 3, 700, '价格 $5 a*b_c [x] <b> 月亮'); w.think(w.books[0], 3, 800, '我想到月亮\n1. 第二行', '没划过线的原句')
 }, async ({ v }) => {
   const r = await ask('search', '月亮', ...v); A.deepEqual(r.results.map((x) => [x.kind, x.book, x.chapter, x.text, x.passage]), [['highlight', '测试书 1', '第三章', '价格 $5 a*b_c [x] <b> 月亮', undefined], ['thought', '测试书 1', '第三章', '我想到月亮\n1. 第二行', '没划过线的原句']])
-  A.deepEqual((await ask('search', '月亮', '--kind', 'thought', ...v)).results.map((x) => x.kind), ['thought']); A.equal((await ask('search', '自己写', ...v)).total, 0); A.deepEqual((await ask('search', '自己写', '--kind', 'note', ...v)).results.map((x) => [x.kind, x.chapter]), [['note', null]])
+  A.deepEqual((await ask('search', '月亮', '--kind', 'thought', ...v)).results.map((x) => x.kind), ['thought']); A.equal((await ask('search', '自己写', ...v)).total, 0); A.deepEqual((await ask('search', '自己写', '--kind', 'note', ...v)).results.map((x) => [x.kind, x.chapter, x.text]), [['note', null, '### 读后感\n自己写的一段\n\n> [!note] 手写的引用']])
   A.equal((await ask('search', '月亮', '价格', '--all', ...v)).total, 1); A.equal((await ask('search', '月亮', '高处不胜寒', ...v)).total, 5)
   const none = await ask('search', '查无此句', ...v); A.deepEqual([none.ok, none.code, none.total], [true, 0, 0])
   const b = await ask('book', '测试书 1', ...v); A.deepEqual(b.results.map((x) => x.kind), ['note', 'highlight', 'highlight', 'thought', 'highlight', 'highlight', 'thought']); A.equal(b.book.id, ID)
   const many = await ask('book', '测试书', ...v); A.deepEqual([many.ok, many.error, many.books.length], [false, 'SEVERAL_BOOKS', 3]); A.equal((await ask('book', '没有的书', ...v)).error, 'BOOK_NOT_FOUND')
-}, (d) => { const r = d.rows.find((x) => x.id === ID); r.body = r.body.replace('## 我的笔记\n', '## 我的笔记\n\n自己写的一段\n'); return d }))
+}, (d) => { const r = d.rows.find((x) => x.id === ID); r.body = r.body.replace('## 我的笔记\n', '## 我的笔记\n\n### 读后感\n自己写的一段\n\n> [!note] 手写的引用\n'); return d }))
 T('查询:输出有上限,截断时说还剩多少,接着翻能取全;超长的一条分段不丢字', () => onDisk((w) => {
-  for (let i = 0; i < 400; i++) w.mark(w.books[0], 1, 300 + i, `第${i}条 关键词 ${'字'.repeat(150)}`); w.think(w.books[1], 1, 900, '长'.repeat(9000) + '尾')
+  for (let i = 0; i < 400; i++) w.mark(w.books[0], 1, 300 + i, `第${i}条 关键词 ${'字'.repeat(150)}`); w.think(w.books[1], 1, 900, '长'.repeat(9000) + '尾', '原'.repeat(5000) + '末')
 }, async ({ v }) => {
   const seen = []; let r, off = 0
   do { r = await ask('book', ID, '--offset', String(off), ...v); A.ok(r.size < 40_000, String(r.size)); A.equal(r.offset + r.returned + r.remaining, r.total); A.equal(!!r.truncated, r.remaining > 0); seen.push(...r.results); off += r.returned } while (r.remaining)
   A.ok(seen.length > r.returned); A.equal(new Set(seen.filter((x) => x.text.includes('关键词')).map((x) => x.text)).size, 400)
   const s = await ask('search', '关键词', '--limit', '5', ...v); A.deepEqual([s.total, s.returned, s.remaining], [400, 5, 395]); A.match(s.truncated, /395 more.*--offset 5/); A.deepEqual(s.matchesPerBook, [{ book: '测试书 1', matches: 400 }])
   const parts = (await ask('book', 'wr-10002', '--kind', 'thought', ...v)).results.filter((x) => x.part); A.deepEqual(parts.map((x) => x.part), ['1/3', '2/3', '3/3']); A.equal(parts.map((x) => x.text).join(''), '长'.repeat(9000) + '尾')
-  const cut = (await ask('search', '尾', ...v)).results[0]; A.equal(cut.excerptOf, 9001); A.ok(cut.text.endsWith('尾') && cut.text.length < 1300)
+  const src = (await ask('book', 'wr-10002', '--kind', 'thought', ...v)).results.filter((x) => x.passagePart); A.deepEqual(src.map((x) => x.passagePart), ['1/2', '2/2']); A.equal(src.map((x) => x.passage).join(''), '原'.repeat(5000) + '末')
+  const cut = (await ask('search', '尾', ...v)).results[0]; A.equal(cut.excerptOf, 9001); A.equal(cut.passageExcerptOf, 5001); A.ok(cut.text.endsWith('尾') && cut.text.length < 1300)
 }))
 T('查询:找不到、读不出、坏文件各报各的,都不当成没有书', () => onDisk(null, async ({ v, dir, file }) => {
   const bad = async (error, ...a) => { const r = await ask(...a); A.deepEqual([r.ok, r.code, r.error], [false, 1, error], JSON.stringify(r)); A.ok(!('total' in r) && !('results' in r)); return r }
   await bad('VAULT_NOT_FOUND', 'books', '--vault', join(dir, '没有')); await bad('FILE_NOT_FOUND', 'books', '--file', join(dir, '没有.db'))
   const text = readFileSync(file, 'utf8')
   if (process.platform !== 'win32' && process.getuid() !== 0) { chmodSync(file, 0); await bad('FILE_UNREADABLE', 'search', '月', ...v); await bad('FILE_UNREADABLE', 'books', '--file', file); chmodSync(file, 0o644) }
-  for (const t of [text.slice(0, text.length >> 1), '', JSON.stringify({ rows: [{ id: 'wr-1' }] })]) { writeFileSync(file, t); await bad('FILE_CORRUPT', 'books', ...v); await bad('FILE_CORRUPT', 'books', '--file', file) }
+  for (const t of [text.slice(0, text.length >> 1), '{"version":3,"columns":[{"id":"title"}],"rows":[', '', JSON.stringify({ rows: [{ id: 'wr-1' }] })]) { writeFileSync(file, t); await bad('FILE_CORRUPT', 'books', ...v); await bad('FILE_CORRUPT', 'books', '--file', file) }
   writeFileSync(file, JSON.stringify({ columns: [], rows: [] })); await bad('SHELF_NOT_FOUND', 'books', ...v); await bad('NOT_A_SHELF', 'books', '--file', file)
-  writeFileSync(file, text); writeFileSync(join(dir, '另一份.db'), text); A.equal((await bad('SEVERAL_SHELVES', 'books', ...v)).files.length, 2)
+  { const d = JSON.parse(text); for (const r of d.rows) delete r.body; writeFileSync(file, JSON.stringify(d)); const r = await ask('search', '风', ...v); A.deepEqual([r.ok, r.total], [true, 0]); A.match(r.emptyPages, /^3 synced/) }
+  writeFileSync(file, text); writeFileSync(join(dir, '坏的.db'), '{"rows":['); { const r = await ask('books', ...v); A.equal(r.total, 3); A.match(r.warning.message, /old copy/) } rmSync(join(dir, '坏的.db')); writeFileSync(join(dir, '别人的.db'), 'SQLite format 3\0'); A.equal((await ask('books', ...v)).warning, undefined)
+  writeFileSync(join(dir, '另一份.db'), text); A.equal((await bad('SEVERAL_SHELVES', 'books', ...v)).files.length, 2)
   const d = JSON.parse(text); d.columns = d.columns.filter((c) => c.id !== 'progress'); writeFileSync(file, JSON.stringify(d)); await bad('COLUMN_MISSING', 'books', '--file', file, '--min-progress', '5')
   for (const a of [[], ['books'], ['books', ...v, '--min-progress', 'x'], ['search', ...v], ['books', ...v, '--nope', '1']]) A.deepEqual((({ ok, code, error }) => [ok, code, error])(await ask(...a)), [false, 2, 'BAD_ARGUMENTS'])
 }))

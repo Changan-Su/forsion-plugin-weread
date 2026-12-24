@@ -46,7 +46,7 @@ function parseArgs(argv) {
     if (v === undefined || v === '' || (eq < 0 && v.startsWith('--'))) throw usage(`--${name} needs a value.`)
     if (NUMBERS.includes(name)) {
       const n = Number(v)
-      if (!Number.isFinite(n) || n < 0 || (['limit', 'offset'].includes(name) && !Number.isInteger(n)) || (name === 'limit' && n < 1)) throw usage(`--${name} needs a number, got "${v}".`)
+      if (!Number.isFinite(n) || n < 0 || (['limit', 'offset'].includes(name) && !Number.isInteger(n)) || (name === 'limit' && n < 1) || (name.endsWith('-progress') && n > 100)) throw usage(`--${name} needs a number, got "${v}".`)
       o[name] = n
     } else if (DATES.includes(name)) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw usage(`--${name} needs a date like 2026-01-31, got "${v}".`)
@@ -56,7 +56,7 @@ function parseArgs(argv) {
   if (!!o.vault === !!o.file) throw usage('Pass --vault <notes vault folder>, or --file <the .db file>.')
   if (cmd === 'books' && o.words.length) throw usage('"books" takes only options. To look for words use "search".')
   if (cmd !== 'books' && !o.words.some((w) => w.trim())) throw usage(cmd === 'search' ? '"search" needs at least one word.' : '"book" needs a title or id.')
-  if (o.sort !== undefined && !Object.hasOwn(SORTS, o.sort)) throw usage(`--sort is ${Object.keys(SORTS).join(', ')}.`)
+  if (o.sort !== undefined && !Object.keys(SORTS).includes(o.sort)) throw usage(`--sort is ${Object.keys(SORTS).join(', ')}.`)
   if (o.kind !== undefined && o.kind !== 'any' && !KINDS.includes(o.kind)) throw usage('--kind is highlight, thought, note or any.')
   return o
 }
@@ -67,7 +67,7 @@ function parseShelf(text) {
   if (!isObj(d) || !Array.isArray(d.columns) || !Array.isArray(d.rows) || !d.columns.every(isObj) || !d.rows.every((r) => isObj(r) && isObj(r.cells) && (r.body == null || typeof r.body === 'string'))) throw new Error('shape')
   return d
 }
-const isShelf = (d) => d.rows.some((r) => String(r.id).startsWith('wr-')) && d.columns.some((c) => c.id === 'title')
+const isShelf = (d) => d.rows.some((r) => String(r.id).startsWith('wr-'))
 const READ_FAILED = 'This is a read failure, not an empty shelf. Do not tell the user they have no books or highlights.'
 
 function loadFile(file) {
@@ -102,11 +102,10 @@ function loadVault(vault) {
   for (const file of files) {
     let text
     try { text = readFileSync(file, 'utf8') } catch (e) { blind.push(`${file} (${why(e)})`); continue }
-    if (!text.trim()) { corrupt.push(file); continue }
-    // Other databases are none of our business; a broken file only matters when it holds WeRead rows.
-    if (!text.includes('"wr-')) continue
+    // Forsion databases are JSON objects. An empty or half-written one may be the bookshelf; a SQLite file never is.
+    const json = !text.trim() || text.trimStart().startsWith('{')
     let db
-    try { db = parseShelf(text) } catch { corrupt.push(file); continue }
+    try { db = parseShelf(text) } catch { if (json) corrupt.push(file); continue }
     if (isShelf(db)) found.push({ file, modified: statSync(file).mtime.toISOString(), db })
   }
   if (found.length > 1) throw new Problem('SEVERAL_SHELVES', 'More than one WeRead bookshelf in this vault. Ask the user which one, then pass it with --file.', { files: found.map((f) => ({ file: f.file, modified: f.modified, books: f.db.rows.length })) })
@@ -120,10 +119,11 @@ function loadVault(vault) {
 const unescape = (s) => s.replace(/\\([!-/:-@[-`{-~])/g, '$1')
 const fold = (s) => String(s).normalize('NFKC').toLowerCase()
 const SOURCE = /^(?:原文:|On: )/
+const NOTES = ['我的笔记', 'My notes'], MARKS = ['划线与想法', 'Highlights and thoughts']
 /** Page text → pieces in page order: highlight (the book's words), thought (the user's comment made in WeRead), note (typed in Forsion). */
 function pieces(body) {
   const out = []
-  let fence = '', chapter = null, open = null, prose = null
+  let fence = '', chapter = null, open = null, prose = null, own = false // own = inside the "My notes" section
   const text = (line) => { if (!prose) { if (!line.trim()) return; prose = { kind: 'note', chapter, lines: [] }; out.push(prose) } prose.lines.push(line) }
   for (const raw of (body || '').split('\n')) {
     const line = raw.replace(/\r$/, '')
@@ -133,10 +133,11 @@ function pieces(body) {
     const h = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*$/.exec(line)
     if (h) {
       open = null
-      if (h[1].length <= 3) { prose = null; chapter = h[1].length === 3 ? unescape(h[2]) : null } else text(line)
+      const level = h[1].length, title = unescape(h[2])
+      if (level <= 2) { prose = null; chapter = null; own = NOTES.includes(title); if (!own && !MARKS.includes(title)) text(line) } else if (level === 3 && !own) { prose = null; chapter = title } else text(line)
       continue
     }
-    const c = /^> ?\[!(quote|note)[^\]]*\][+-]?[ \t]*(.*)$/.exec(line)
+    const c = own ? null : /^> ?\[!(quote|note)[^\]]*\][+-]?[ \t]*(.*)$/.exec(line)
     if (c) { prose = null; open = { kind: c[1] === 'quote' ? 'highlight' : 'thought', chapter, lines: [c[2]] }; out.push(open); continue }
     if (open && line.startsWith('>')) { open.lines.push(line.replace(/^> ?/, '')); continue }
     open = null
@@ -167,7 +168,7 @@ function bookOf(row, order) {
     order, list,
     info: {
       id: String(row.id), title: str(c.title), author: str(c.author), status: STATUS[c.status] ?? str(c.status), progressPercent: num(c.progress), readingMinutes: minutes(c.time),
-      finishedOn: date ? date[0] : null, publicRating: num(c.rating), highlights: counts('highlight'), thoughts: counts('thought'), ownNotes: counts('note'), ...(String(row.id).startsWith('wr-') ? {} : { addedByHand: true }),
+      finishedOn: date ? date[0] : null, publicRating: num(c.rating), highlights: counts('highlight'), thoughts: counts('thought'), ownNotes: counts('note'), ...(String(row.id).startsWith('wr-') ? (row.body || '').trim() ? {} : { pageEmpty: true } : { addedByHand: true }),
     },
   }
 }
@@ -198,12 +199,13 @@ function cut(text, terms) {
   return { text: `${from ? '…' : ''}${part}${from + EXCERPT < text.length ? '…' : ''}`, excerptOf: text.length }
 }
 
+const passageCut = (passage, terms) => { const c = cut(passage, terms); return { passage: c.text, ...(c.excerptOf ? { passageExcerptOf: c.excerptOf } : {}) } }
 const kindsOf = (o, fallback) => (!o.kind ? fallback : o.kind === 'any' ? KINDS : [o.kind])
 function pick(books, name) {
   const q = fold(name).trim(), t = (b) => fold(b.info.title ?? '')
   const hit = [(b) => b.info.id === name, (b) => t(b) === q, (b) => t(b).includes(q)].map((f) => books.filter(f)).find((l) => l.length) || []
   if (!hit.length) throw new Problem('BOOK_NOT_FOUND', `The shelf was read, but no title on it matches "${name}". Run "books" to see the titles. Only books with highlights or thoughts are synced.`, {}, 0)
-  if (hit.length > 1) throw new Problem('SEVERAL_BOOKS', `${hit.length} books match "${name}". Pass one id.`, { total: hit.length, books: hit.slice(0, 20).map((b) => ({ id: b.info.id, title: b.info.title, author: b.info.author })) }, 0)
+  if (hit.length > 1) throw new Problem('SEVERAL_BOOKS', `${hit.length} books match "${name}". Pass one id.`, { total: hit.length, ...(hit.length > 50 ? { notListed: hit.length - 50 } : {}), books: hit.slice(0, 50).map((b) => ({ id: b.info.id, title: b.info.title, author: b.info.author })) }, 0)
   return hit[0]
 }
 
@@ -213,20 +215,21 @@ function listBooks(books, o, head, columns) {
   const sort = o.sort ?? 'shelf'
   need('status', has('status')); need('progress', has('min-progress', 'max-progress') || sort === 'progress')
   need('time', has('min-minutes', 'max-minutes') || sort === 'minutes'); need('finished', has(...DATES) || sort === 'finished')
+  const want = STATUS[o.status] ?? o.status, inUse = [...new Set(books.map((b) => b.info.status).filter(Boolean))]
+  if (want && !['finished', 'reading', ...inUse].includes(want)) throw usage(`--status "${o.status}" is not a status on this shelf. Use finished, reading${inUse.filter((x) => !['finished', 'reading'].includes(x)).map((x) => ` or "${x}"`).join('')}.`)
+  const ranges = [['progressPercent', o['min-progress'], o['max-progress']], ['readingMinutes', o['min-minutes'], o['max-minutes']], ['finishedOn', o['finished-since'], o['finished-until']]].filter(([, lo, hi]) => lo !== undefined || hi !== undefined)
   const unknown = {}
-  let list = books
-  const range = (field, lo, hi) => {
-    if (lo === undefined && hi === undefined) return
-    list = list.filter((b) => {
+  let list = books.filter((b) => {
+    if (want && b.info.status !== want) return false
+    const blank = []
+    for (const [field, lo, hi] of ranges) {
       const v = b.info[field]
-      if (v === null) { unknown[field] = (unknown[field] || 0) + 1; return false }
-      return (lo === undefined || v >= lo) && (hi === undefined || v <= hi)
-    })
-  }
-  if (o.status) { const want = STATUS[o.status] ?? o.status; list = list.filter((b) => b.info.status === want) }
-  range('progressPercent', o['min-progress'], o['max-progress'])
-  range('readingMinutes', o['min-minutes'], o['max-minutes'])
-  range('finishedOn', o['finished-since'], o['finished-until'])
+      if (v === null) blank.push(field)
+      else if ((lo !== undefined && v < lo) || (hi !== undefined && v > hi)) return false
+    }
+    for (const field of blank) unknown[field] = (unknown[field] || 0) + 1
+    return !blank.length
+  })
   const f = SORTS[sort]
   if (f) list = [...list].sort((a, b) => (a.info[f] === null) - (b.info[f] === null) || (a.info[f] < b.info[f] ? 1 : a.info[f] > b.info[f] ? -1 : a.order - b.order))
   if (Object.keys(unknown).length) head.leftOutBecauseUnknown = unknown // matched the other filters, but this value is blank
@@ -242,18 +245,20 @@ function search(books, o, head) {
       const hay = fold(`${p.text}\n${p.passage ?? ''}`), hits = terms.filter((t) => hay.includes(t))
       if (o.all ? hits.length < terms.length : !hits.length) continue
       n++
-      all.push({ book: b.info.title, bookId: b.info.id, chapter: p.chapter, kind: p.kind, ...cut(p.text, hits), ...(p.passage ? { passage: cut(p.passage, hits).text } : {}), matched: hits })
+      all.push({ book: b.info.title, bookId: b.info.id, chapter: p.chapter, kind: p.kind, ...cut(p.text, hits), ...(p.passage ? passageCut(p.passage, hits) : {}), matched: hits })
     }
     if (n) perBook.push({ book: b.info.title, matches: n })
   }
-  Object.assign(head, { words: terms, mode: o.all ? 'all words' : 'any word', kinds, booksSearched: o.book ? 1 : books.length, booksWithMatches: perBook.length, matchesPerBook: perBook.sort((x, y) => y.matches - x.matches).slice(0, 30) })
+  Object.assign(head, { words: terms, mode: o.all ? 'all words' : 'any word', kinds, booksSearched: o.book ? 1 : books.length, booksWithMatches: perBook.length, matchesPerBook: perBook.sort((x, y) => y.matches - x.matches).slice(0, 30), ...(perBook.length > 30 ? { matchesPerBookNotListed: perBook.length - 30 } : {}) })
   return page(head, all, o, 60)
 }
 function oneBook(books, o, head) {
   const b = pick(books, o.words.join(' ')), kinds = kindsOf(o, KINDS)
   const all = b.list.filter((p) => kinds.includes(p.kind)).flatMap((p) => {
-    const n = Math.ceil(p.text.length / PART)
-    return Array.from({ length: n }, (_, i) => ({ kind: p.kind, chapter: p.chapter, text: p.text.slice(i * PART, (i + 1) * PART), ...(n > 1 ? { part: `${i + 1}/${n}` } : {}), ...(p.passage && !i ? { passage: p.passage.slice(0, PART) } : {}) }))
+    const n = Math.ceil(p.text.length / PART), m = Math.ceil((p.passage || '').length / PART), piece = (s, i) => s.slice(i * PART, (i + 1) * PART)
+    const out = Array.from({ length: n }, (_, i) => ({ kind: p.kind, chapter: p.chapter, text: piece(p.text, i), ...(n > 1 ? { part: `${i + 1}/${n}` } : {}) }))
+    for (let i = 0; i < m; i++) { if (i) out.push({ kind: p.kind, chapter: p.chapter, passage: piece(p.passage, i), passagePart: `${i + 1}/${m}` }); else Object.assign(out[0], { passage: piece(p.passage, 0), ...(m > 1 ? { passagePart: `1/${m}` } : {}) }) }
+    return out
   })
   head.book = b.info
   return page(head, all, o, 500)
@@ -263,7 +268,8 @@ function main(argv) {
   const o = parseArgs(argv)
   const s = o.file ? loadFile(resolve(o.file)) : loadVault(resolve(o.vault))
   const books = s.db.rows.map(bookOf)
-  const head = { ok: true, shelf: s.file, shelfName: basename(s.file), fileModified: s.modified, booksOnShelf: books.length, ...(s.alsoUnreadable ? { warning: { message: 'Some other databases or folders in the vault could not be read.', count: s.alsoUnreadable.length, places: s.alsoUnreadable.slice(0, 5) } } : {}) }
+  const empty = books.filter((b) => b.info.pageEmpty).length
+  const head = { ok: true, ...(empty ? { emptyPages: `${empty} synced book(s) have no page text at all. Their highlights are missing from the file, not known to be zero.` } : {}), shelf: s.file, shelfName: basename(s.file), fileModified: s.modified, booksOnShelf: books.length, ...(s.alsoUnreadable ? { warning: { message: 'Some other databases or folders in the vault could not be read. If one of them is the current bookshelf, this answer comes from an old copy. Tell the user.', count: s.alsoUnreadable.length, places: s.alsoUnreadable.slice(0, 5) } } : {}) }
   if (o.cmd === 'books') return listBooks(books, o, head, new Set(s.db.columns.map((c) => c.id)))
   return o.cmd === 'search' ? search(books, o, head) : oneBook(books, o, head)
 }
