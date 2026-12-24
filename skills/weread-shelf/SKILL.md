@@ -49,4 +49,8 @@ All commands take `--limit` and `--offset`.
 
 ## Saving what you make
 
-Put reading notes and collections in a **new note**, never in the bookshelf, and only when the user asked for a note or file; otherwise answer in the chat. Quote highlights word for word with the book title and chapter, and keep your own summary apart from the quotes.
+Put reading notes and collections in a **new note**, never in the bookshelf, and only when the user asked for a note or file; otherwise answer in the chat. In a note, keep three voices apart:
+
+- **Highlights**: word for word, with the chapter (and the book title when there is more than one book).
+- **The user's thoughts**: word for word and nothing else. Do not extend, explain or comment on them in that section: the user will later read whatever is there as something they wrote.
+- **Your summary**: in its own section, labelled as written by you from the highlights (for example `## AI 整理`). You have seen only what the user highlighted, not the book, so do not describe what the book as a whole says.

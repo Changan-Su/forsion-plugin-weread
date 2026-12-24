@@ -22,6 +22,14 @@
 - 同一时刻最多发 4 个请求（宿主每个插件最多 8 个，超出的当场拒绝）。没发出去或对方忙时隔 2、5、15 秒各重试一次。
 - 第一次同步全部取到了才建书架，中途失败不会留下半份书架；已经下好的封面图可能留在 `封面/` 里，下次直接用。
 
+## 让 Agent 查书架
+
+插件带一个技能 `weread-shelf`。可以直接问 Agent「我划过哪些关于孤独的句子」「把《某本书》整理成读书笔记」「最近读完了什么、哪些只读了一半」，它会自己加载技能去查。
+
+- 只读：不改书架，不碰 API Key，不联网。整理出来的内容另存成新笔记。
+- 只看得到上次同步为止、有划线或想法的书。搜索按字面匹配，不懂近义词，所以 Agent 会多换几个词去搜。
+- 查询脚本用 Node 跑，桌面版 Forsion 自带。
+
 ## 数据放在哪
 
 | 内容 | 位置 |
@@ -45,7 +53,7 @@ Syncs the WeChat Reading (WeRead) books you highlighted or commented on into a F
 2. Settings → Plugin settings → WeRead: paste the key and press Connect.
 3. The WeRead icon on the left opens your bookshelf once the first sync is done.
 
-It syncs when Forsion opens, then every 6 hours. What you write in a book page is never changed; later syncs only add new highlights and thoughts, and update cells you haven't edited. Highlights and books you delete are not added back. The key is kept in your computer's encrypted storage. Requires Forsion 2.14.3 or later on desktop with a local vault.
+It syncs when Forsion opens, then every 6 hours. What you write in a book page is never changed; later syncs only add new highlights and thoughts, and update cells you haven't edited. Highlights and books you delete are not added back. The plugin also carries a read-only skill, `weread-shelf`, so the agent can search your highlights, list what you finished and turn a book into reading notes. The key is kept in your computer's encrypted storage. Requires Forsion 2.14.3 or later on desktop with a local vault.
 
 This is an unofficial third-party plugin. The WeRead name and icon belong to Tencent.
 
@@ -55,6 +63,7 @@ This is an unofficial third-party plugin. The WeRead name and icon belong to Ten
 node check.mjs            # 单测：假网关 + 假宿主，跑真的 main.js
 node test/ui.cjs main     # 真界面台架，要先设 GENESIS_DESKTOP 指向一份构建好的 desktop
 node test/ui.cjs size     # 56 本、5800 多条的量
+node test/live.mjs --engine <构建好的 tangu-agent> --out <新目录>  # 真模型问三个问题，花模型额度
 sh install.sh dev         # 装进 ~/.forsion-dev
 ```
 
