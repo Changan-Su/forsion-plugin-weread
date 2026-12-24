@@ -4,7 +4,11 @@
  * 真宿主里「边打字边同步」由 test/ui.cjs 看。
  */
 import { strict as A } from 'node:assert'
-import { readFileSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { SRC, core, makeHost, makeWeread, sleep } from './test/fake-host.mjs'
 
 const only = process.argv[2]
@@ -344,6 +348,63 @@ T('manifest:域名、id、双语齐', () => {
   const m = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url), 'utf8')); A.match(m.id, /^[a-z0-9][a-z0-9-]*$/); A.deepEqual(m.network, ['i.weread.qq.com', 'cdn.weread.qq.com', 'res.weread.qq.com', 'wfqqreader-1252317822.image.myqcloud.com', 'weread-1258476243.file.myqcloud.com', 'wrco-40036.sh.gfp.tencent-cloud.com']); const sp = JSON.parse(readFileSync(new URL('./spaces/weread/space.json', import.meta.url), 'utf8')); A.equal(sp.layout.main[0].type, `plugin:${m.id}:shelf`); A.equal(sp.version, m.version); A.ok(m.nameEn && m.descriptionEn && m.onboarding.en)
   const X = new Function(`${SRC.slice(SRC.indexOf('const TEXT = {'), SRC.indexOf('const uiLang'))};return TEXT`)(); A.deepEqual(Object.keys(X.zh), Object.keys(X.en)); A.ok(!/console\.log|innerHTML/.test(SRC))
 })
+
+// ── 给 agent 用的查询脚本(skills/weread-shelf)──
+const SHELF = fileURLToPath(new URL('./skills/weread-shelf/scripts/shelf.mjs', import.meta.url))
+const ask = (...args) => new Promise((r) => execFile(process.execPath, [SHELF, ...args], { maxBuffer: 1e8 }, (e, stdout) => r({ code: e ? e.code : 0, size: stdout.length, ...JSON.parse(stdout) })))
+/** 把同步出来的书架放进临时智库,工作文件夹和文件名都改过。 */
+async function onDisk(prepare, fn, change = (d) => d) {
+  const w = makeWeread(3); prepare?.(w); const h = makeHost(w); const s = await h.session(); A.equal(s.phase, 'ok', JSON.stringify(s))
+  const dir = mkdtempSync(join(tmpdir(), 'weread-shelf-')), file = join(dir, '资料 库', 'My shelf.db')
+  try { mkdirSync(join(dir, '资料 库')); writeFileSync(file, JSON.stringify(change(h.db()))); await fn({ v: ['--vault', dir], dir, file, h }) } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+T('查询:改了名的书架也找得到;列书能按状态、进度、时长、日期筛,缺值的报出来', () => onDisk((w) => {
+  Object.assign(w.books[0], { progress: 100, finish: 1726531200, time: 7200 }); Object.assign(w.books[1], { progress: 45, time: 1800 }); Object.assign(w.books[2], { progress: 100, time: 0 })
+}, async ({ v, file }) => {
+  const names = async (...a) => (await ask('books', ...v, ...a)).results.map((b) => b.title)
+  const all = await ask('books', ...v); A.equal(all.shelf, file); A.equal(all.total, 3); A.equal(all.remaining, 0)
+  const one = all.results.find((b) => b.id === ID); A.deepEqual([one.status, one.progressPercent, one.readingMinutes, one.finishedOn, one.highlights, one.thoughts], ['finished', 100, 120, '2024-09-17', 3, 1])
+  A.deepEqual(await names('--status', 'finished', '--sort', 'finished'), ['测试书 1', '测试书 3']); A.deepEqual(await names('--status', '在读'), ['测试书 2']); A.deepEqual(await names('--min-progress', '10', '--max-progress', '90'), ['测试书 2'])
+  const late = await ask('books', ...v, '--finished-since=2024-09-01'); A.deepEqual(late.results.map((b) => b.title), ['测试书 1']); A.deepEqual(late.leftOutBecauseUnknown, { finishedOn: 2 })
+  const long = await ask('books', ...v, '--min-minutes', '60'); A.equal(long.total, 1); A.deepEqual(long.leftOutBecauseUnknown, { readingMinutes: 1 })
+}))
+T('查询:划线、想法、自己写的分得开,特殊字符还原,原文单列', () => onDisk((w) => {
+  w.mark(w.books[0], 3, 700, '价格 $5 a*b_c [x] <b> 月亮'); w.think(w.books[0], 3, 800, '我想到月亮\n1. 第二行', '没划过线的原句')
+}, async ({ v }) => {
+  const r = await ask('search', '月亮', ...v); A.deepEqual(r.results.map((x) => [x.kind, x.book, x.chapter, x.text, x.passage]), [['highlight', '测试书 1', '第三章', '价格 $5 a*b_c [x] <b> 月亮', undefined], ['thought', '测试书 1', '第三章', '我想到月亮\n1. 第二行', '没划过线的原句']])
+  A.deepEqual((await ask('search', '月亮', '--kind', 'thought', ...v)).results.map((x) => x.kind), ['thought']); A.equal((await ask('search', '自己写', ...v)).total, 0); A.deepEqual((await ask('search', '自己写', '--kind', 'note', ...v)).results.map((x) => [x.kind, x.chapter]), [['note', null]])
+  A.equal((await ask('search', '月亮', '价格', '--all', ...v)).total, 1); A.equal((await ask('search', '月亮', '高处不胜寒', ...v)).total, 5)
+  const none = await ask('search', '查无此句', ...v); A.deepEqual([none.ok, none.code, none.total], [true, 0, 0])
+  const b = await ask('book', '测试书 1', ...v); A.deepEqual(b.results.map((x) => x.kind), ['note', 'highlight', 'highlight', 'thought', 'highlight', 'highlight', 'thought']); A.equal(b.book.id, ID)
+  const many = await ask('book', '测试书', ...v); A.deepEqual([many.ok, many.error, many.books.length], [false, 'SEVERAL_BOOKS', 3]); A.equal((await ask('book', '没有的书', ...v)).error, 'BOOK_NOT_FOUND')
+}, (d) => { const r = d.rows.find((x) => x.id === ID); r.body = r.body.replace('## 我的笔记\n', '## 我的笔记\n\n自己写的一段\n'); return d }))
+T('查询:输出有上限,截断时说还剩多少,接着翻能取全;超长的一条分段不丢字', () => onDisk((w) => {
+  for (let i = 0; i < 400; i++) w.mark(w.books[0], 1, 300 + i, `第${i}条 关键词 ${'字'.repeat(150)}`); w.think(w.books[1], 1, 900, '长'.repeat(9000) + '尾')
+}, async ({ v }) => {
+  const seen = []; let r, off = 0
+  do { r = await ask('book', ID, '--offset', String(off), ...v); A.ok(r.size < 40_000, String(r.size)); A.equal(r.offset + r.returned + r.remaining, r.total); A.equal(!!r.truncated, r.remaining > 0); seen.push(...r.results); off += r.returned } while (r.remaining)
+  A.ok(seen.length > r.returned); A.equal(new Set(seen.filter((x) => x.text.includes('关键词')).map((x) => x.text)).size, 400)
+  const s = await ask('search', '关键词', '--limit', '5', ...v); A.deepEqual([s.total, s.returned, s.remaining], [400, 5, 395]); A.match(s.truncated, /395 more.*--offset 5/); A.deepEqual(s.matchesPerBook, [{ book: '测试书 1', matches: 400 }])
+  const parts = (await ask('book', 'wr-10002', '--kind', 'thought', ...v)).results.filter((x) => x.part); A.deepEqual(parts.map((x) => x.part), ['1/3', '2/3', '3/3']); A.equal(parts.map((x) => x.text).join(''), '长'.repeat(9000) + '尾')
+  const cut = (await ask('search', '尾', ...v)).results[0]; A.equal(cut.excerptOf, 9001); A.ok(cut.text.endsWith('尾') && cut.text.length < 1300)
+}))
+T('查询:找不到、读不出、坏文件各报各的,都不当成没有书', () => onDisk(null, async ({ v, dir, file }) => {
+  const bad = async (error, ...a) => { const r = await ask(...a); A.deepEqual([r.ok, r.code, r.error], [false, 1, error], JSON.stringify(r)); A.ok(!('total' in r) && !('results' in r)); return r }
+  await bad('VAULT_NOT_FOUND', 'books', '--vault', join(dir, '没有')); await bad('FILE_NOT_FOUND', 'books', '--file', join(dir, '没有.db'))
+  const text = readFileSync(file, 'utf8')
+  if (process.platform !== 'win32' && process.getuid() !== 0) { chmodSync(file, 0); await bad('FILE_UNREADABLE', 'search', '月', ...v); await bad('FILE_UNREADABLE', 'books', '--file', file); chmodSync(file, 0o644) }
+  for (const t of [text.slice(0, text.length >> 1), '', JSON.stringify({ rows: [{ id: 'wr-1' }] })]) { writeFileSync(file, t); await bad('FILE_CORRUPT', 'books', ...v); await bad('FILE_CORRUPT', 'books', '--file', file) }
+  writeFileSync(file, JSON.stringify({ columns: [], rows: [] })); await bad('SHELF_NOT_FOUND', 'books', ...v); await bad('NOT_A_SHELF', 'books', '--file', file)
+  writeFileSync(file, text); writeFileSync(join(dir, '另一份.db'), text); A.equal((await bad('SEVERAL_SHELVES', 'books', ...v)).files.length, 2)
+  const d = JSON.parse(text); d.columns = d.columns.filter((c) => c.id !== 'progress'); writeFileSync(file, JSON.stringify(d)); await bad('COLUMN_MISSING', 'books', '--file', file, '--min-progress', '5')
+  for (const a of [[], ['books'], ['books', ...v, '--min-progress', 'x'], ['search', ...v], ['books', ...v, '--nope', '1']]) A.deepEqual((({ ok, code, error }) => [ok, code, error])(await ask(...a)), [false, 2, 'BAD_ARGUMENTS'])
+}))
+T('查询:只读,不联网;技能说明写明不许改书架', () => onDisk(null, async ({ v, dir, file }) => {
+  const before = readFileSync(file); for (const a of [['books'], ['search', '风'], ['book', ID]]) await ask(...a, ...v)
+  A.ok(before.equals(readFileSync(file))); A.deepEqual(readdirSync(dir), ['资料 库']); A.deepEqual(readdirSync(join(dir, '资料 库')), ['My shelf.db'])
+  A.deepEqual([...readFileSync(SHELF, 'utf8').matchAll(/from '([^']+)'/g)].map((m) => m[1]), ['node:fs', 'node:path']); A.match(readFileSync(SHELF, 'utf8'), /import \{ readFileSync, readdirSync, statSync \} from 'node:fs'/); A.ok(!/fetch\(|import\(|require\(/.test(readFileSync(SHELF, 'utf8')))
+  const md = readFileSync(new URL('./skills/weread-shelf/SKILL.md', import.meta.url), 'utf8'); A.match(md, /^---\nname: weread-shelf\ndescription: .{100,1024}\n/); A.match(md, /Never change the bookshelf `\.db`/)
+}))
 
 function clickAsk(h, i) { let g; const un = h.page.mount({ update: (x) => { g = x.groups } }); g.find((x) => x.id === 'ask').items[0].buttons[i].onClick(); real(un) }
 function real(f) { setTimeout(f, 50) }

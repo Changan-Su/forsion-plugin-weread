@@ -22,7 +22,7 @@ mkdir -p "$HOME_DIR/plugins"
 rm -rf "$DEST"
 mkdir -p "$DEST"
 for f in manifest.json main.js icon.png README.md CHANGELOG.md LICENSE; do cp "$HERE/$f" "$DEST/"; done
-cp -R "$HERE/spaces" "$DEST/"
+cp -R "$HERE/spaces" "$HERE/skills" "$DEST/"
 
 echo "✅ 已安装 → $DEST"
 echo "重启 Forsion 后：设置 → 插件设置 → 微信读书，填 API Key。"
